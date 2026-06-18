@@ -30,6 +30,23 @@ with open("sra_ids_rep.txt", "w") as f:
 print(f"Unique sOTUs found: {len(sotu_to_sra)}")  # 72 (9 of 81 not in label_sotu.tsv)
 EOF
 
-# Extract palmcore sequences
-seqkit grep -f sra_ids_rep.txt all_palmcore.faa > corona_core_rep.faa
-grep -c ">" corona_core_rep.faa  # 72
+# Extract fasta and rename to sOTU IDs
+seqkit grep -f sra_ids_rep.txt all_palmcore.faa | \
+  python3 -c "
+import sys
+sra_to_sotu = {}
+for line in open('sra_ids_rep.txt'):
+    sra_to_sotu[line.strip()] = line.strip()
+for line in open('label_sotu.tsv'):
+    parts = line.strip().split()
+    if len(parts) == 2 and parts[0] in sra_to_sotu:
+        sra_to_sotu[parts[0]] = parts[1]
+for line in sys.stdin:
+    if line.startswith('>'):
+        sra_id = line[1:].split()[0]
+        print(f'>{sra_to_sotu.get(sra_id, sra_id)}')
+    else:
+        print(line, end='')
+" > corona_core_final.fasta
+
+grep -c ">" corona_core_final.fasta  # 72
