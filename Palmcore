@@ -1,0 +1,35 @@
+## 1. Coronaviridae sOTU Filtering
+
+wget https://s3.amazonaws.com/palm.db/palmdb.current.tar.gz
+
+# Extract palmcore sequences
+tar -xzf palmcore.tar.gz
+cat palmcore/*.palmcore.faa > all_palmcore.faa
+grep -c ">" all_palmcore.faa  # 11,229,087
+
+# Get one representative SRA ID per sOTU (Serratus 81 curated IDs only)
+# serratus_81_ids.txt: manually curated from Serratus Coronaviridae phylogenetic tree
+# Copy to working directory before running
+python3 << 'EOF'
+with open("serratus_81_ids.txt") as f:
+    target_ids = set(line.strip() for line in f)
+
+sotu_to_sra = {}
+with open("label_sotu.tsv") as f:
+    for line in f:
+        parts = line.strip().split()
+        if len(parts) == 2:
+            sra_id, sotu_id = parts
+            if sotu_id in target_ids and sotu_id not in sotu_to_sra:
+                sotu_to_sra[sotu_id] = sra_id
+
+with open("sra_ids_rep.txt", "w") as f:
+    for sra_id in sotu_to_sra.values():
+        f.write(sra_id + "\n")
+
+print(f"Unique sOTUs found: {len(sotu_to_sra)}")  # 72 (9 of 81 not in label_sotu.tsv)
+EOF
+
+# Extract palmcore sequences
+seqkit grep -f sra_ids_rep.txt all_palmcore.faa > corona_core_rep.faa
+grep -c ">" corona_core_rep.faa  # 72
