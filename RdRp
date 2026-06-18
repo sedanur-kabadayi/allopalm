@@ -1,0 +1,136 @@
+## 2. Full-length RdRp Retrieval (MMseqs2)
+
+# Download Coronaviridae nsp12 sequences from NCBI (manual step):
+# Query: Coronaviridae[Organism] AND (nsp12[Protein Name] OR
+#        RNA-dependent RNA polymerase[Protein Name]) AND 800:1100[Sequence Length]
+# → Send to → File → FASTA → save as sequence.fasta
+grep -c ">" sequence.fasta  # 518
+
+# MMseqs2 search (query: 72 palmcore, ref: 518 NCBI RdRp)
+mmseqs createdb corona_core_final.fasta query_db
+mmseqs createdb sequence.fasta ref_db
+mmseqs search query_db ref_db result_db tmp -s 7.5
+mmseqs convertalis query_db ref_db result_db mmseqs_results.tsv \
+  --format-output "query,target,pident,alnlen,evalue,bits,tseq"
+wc -l mmseqs_results.tsv
+
+# Extract best-hit unique full-length RdRp sequences
+python3 << 'EOF'
+best_hits = {}
+with open("mmseqs_results.tsv") as f:
+    for line in f:
+        parts = line.strip().split("\t")
+        qid, tid, pident, alnlen, evalue, bits, tseq = parts[:7]
+        if qid not in best_hits or float(bits) > float(best_hits[qid]["bits"]):
+            best_hits[qid] = {"matched_id": tid, "bits": bits, "full_rdrp_seq": tseq}
+
+seen = {}
+for hit in best_hits.values():
+    mid = hit["matched_id"]
+    if mid not in seen:
+        seen[mid] = hit["full_rdrp_seq"]
+
+with open("unique_rdrp.fasta", "w") as f:
+    for mid, seq in seen.items():
+        f.write(f">{mid}\n{seq}\n")
+
+print(f"Queries matched: {len(best_hits)}/72")
+print(f"Unique RdRp sequences: {len(seen)}")  # 39
+EOF
+
+
+## Create summary mapping file
+
+python3 << 'EOF'
+import csv
+from openpyxl import Workbook
+from openpyxl.styles import PatternFill, Font
+
+# Parse palmcore sequences
+core_seqs = {}
+current_id = None
+with open("corona_core_final.fasta") as f:
+    for line in f:
+        line = line.strip()
+        if line.startswith(">"):
+            current_id = line[1:]
+            core_seqs[current_id] = ""
+        else:
+            core_seqs[current_id] += line
+
+# Parse best hits
+best_hits = {}
+with open("mmseqs_results.tsv") as f:
+    for line in f:
+        parts = line.strip().split("\t")
+        qid, tid, pident, alnlen, evalue, bits, tseq = parts[:7]
+        if qid not in best_hits or float(bits) > float(best_hits[qid]["bits"]):
+            best_hits[qid] = {"matched_id": tid, "bits": bits, "full_rdrp_seq": tseq}
+
+# Parse virus names
+acc_to_name = {}
+with open("sequence.fasta") as f:
+    for line in f:
+        if line.startswith(">"):
+            parts = line[1:].strip().split(" ", 1)
+            acc_to_name[parts[0]] = parts[1] if len(parts) > 1 else ""
+
+def get_genus(description):
+    desc = description.lower()
+    if any(x in desc for x in ["alphacoronavirus", "nl63", "229e", "hku2", "hku8",
+                                 "porcine epidemic", "pedv", "wencheng", "bat coronavirus hku"]):
+        return "Alpha"
+    elif any(x in desc for x in ["betacoronavirus", "sars", "mers", "oc43", "hku1",
+                                   "hku4", "hku5", "hku9", "murine hepatitis", "england 1",
+                                   "rousettus", "tylonycteris", "pipistrellus"]):
+        return "Beta"
+    elif any(x in desc for x in ["gammacoronavirus", "turkey coronavirus", "infectious bronchitis"]):
+        return "Gamma"
+    elif any(x in desc for x in ["deltacoronavirus", "duck-dominant", "pigeon-dominant",
+                                   "porcine deltacoronavirus"]):
+        return "Delta"
+    return "Unknown"
+
+# Color map per genus
+colors = {
+    "Alpha":   "DDEEFF",  # blue
+    "Beta":    "FFE0CC",  # orange
+    "Gamma":   "DDFFDD",  # green
+    "Delta":   "F0DDFF",  # purple
+    "Unknown": "EEEEEE",  # grey
+}
+
+# Build rows grouped by matched_id
+rows = []
+for sotu_id, core_seq in core_seqs.items():
+    b = best_hits.get(sotu_id, {})
+    mid = b.get("matched_id", "N/A")
+    desc = acc_to_name.get(mid, "")
+    rows.append({
+        "sotu_id": sotu_id,
+        "core_domain_seq": core_seq,
+        "matched_id": mid,
+        "full_rdrp_seq": b.get("full_rdrp_seq", "N/A"),
+        "genus": get_genus(desc)
+    })
+
+rows.sort(key=lambda x: (x["matched_id"], x["sotu_id"]))
+
+# Write Excel
+wb = Workbook()
+ws = wb.active
+headers = ["sotu_id", "core_domain_seq", "matched_id", "full_rdrp_seq", "genus"]
+ws.append(headers)
+for cell in ws[1]:
+    cell.font = Font(bold=True)
+
+for row in rows:
+    ws.append([row[h] for h in headers])
+    fill = PatternFill(start_color=colors[row["genus"]],
+                       end_color=colors[row["genus"]], fill_type="solid")
+    for cell in ws[ws.max_row]:
+        cell.fill = fill
+
+wb.save("palmcore_rdrp_mapping.xlsx")
+print(f"Done: palmcore_rdrp_mapping.xlsx ({len(rows)} rows)")
+EOF
