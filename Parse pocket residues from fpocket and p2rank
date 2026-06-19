@@ -1,0 +1,75 @@
+#After performing ColabFold predictions and fpocket&p2rank analysis, parse pocket residues to CSV:
+
+# 1. To get fpocket_rdrp_residues.csv:
+
+import os, csv
+
+# Input: directory containing fpocket output folders (*_out)
+# Output: fpocket_rdrp_residues.csv in the same directory
+fpocket_dir = "path/to/fpocket_output"  # <-- set this
+
+rows = []
+
+for folder in sorted(os.listdir(fpocket_dir)):
+    if not folder.endswith("_out"): #add 'or "p2rank" in folder or "palmcore" in folder:' if palmcore files and p2rank analysis were done on the same folder
+        continue
+    pdb_name = folder.replace("_out", "")
+    pockets_dir = f"{fpocket_dir}/{folder}/pockets"
+    if not os.path.exists(pockets_dir): continue
+
+    pocket_num = 1
+    while True:
+        atm_file = f"{pockets_dir}/pocket{pocket_num}_atm.pdb"
+        if not os.path.exists(atm_file): break
+        residues = set()
+        with open(atm_file) as f:
+            for line in f:
+                if line.startswith("ATOM"):
+                    chain = line[21]
+                    resnum = line[22:26].strip()
+                    resname = line[17:20].strip()
+                    residues.add(f"{chain}_{resnum}_{resname}")
+        rows.append({
+            "pdb": pdb_name, "pocket": pocket_num,
+            "n_residues": len(residues),
+            "residues": " ".join(sorted(residues))
+        })
+        pocket_num += 1
+
+with open(f"{fpocket_dir}/fpocket_rdrp_residues.csv", "w", newline="") as f:
+    writer = csv.DictWriter(f, fieldnames=["pdb","pocket","n_residues","residues"])
+    writer.writeheader()
+    writer.writerows(rows)
+print(f"Done: {len(rows)} pockets written to {fpocket_dir}/fpocket_rdrp_residues.csv")
+
+# 2. To get p2rank_rdrp_residues.csv:
+
+# Input: directory containing p2rank output (*_predictions.csv files)
+# Output: p2rank_rdrp_residues.csv one level above p2rank_dir
+p2rank_dir = "path/to/p2rank_output"  # <-- set this
+
+rows = []
+
+for f in sorted(os.listdir(p2rank_dir)):
+    if not f.endswith("_predictions.csv"): continue
+    pdb_name = f.replace("_predictions.csv", "")
+    with open(f"{p2rank_dir}/{f}") as fin:
+        reader = csv.DictReader(fin)
+        for row in reader:
+            row = {k.strip(): v.strip() for k, v in row.items()}
+            rows.append({
+                "pdb": pdb_name,
+                "pocket": row.get("rank",""),
+                "score": row.get("score",""),
+                "probability": row.get("probability",""),
+                "residues": row.get("residue_ids","")
+            })
+
+with open(f"{p2rank_dir}/../p2rank_rdrp_residues.csv", "w", newline="") as f:
+    writer = csv.DictWriter(f, fieldnames=["pdb","pocket","score","probability","residues"])
+    writer.writeheader()
+    writer.writerows(rows)
+
+print(f"Done: {len(rows)} pockets written to {p2rank_dir}/../p2rank_rdrp_residues.csv")
+
+#Do the same for the palmcore structures 
