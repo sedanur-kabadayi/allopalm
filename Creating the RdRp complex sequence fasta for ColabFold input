@@ -1,0 +1,65 @@
+from io import StringIO
+from Bio.Blast import NCBIXML
+import openpyxl
+
+XLSX_FILE = "palmcore_rdrp_mapping.xlsx"
+RESULTS_DIR = "blast_results"
+INPUT_FASTA = "nsp7_nsp8_aligned.fasta"
+OUTPUT_FASTA = "nsp7_nsp8_aligned.fasta"
+
+# build lookup: matched_id -> full_rdrp_seq
+rdrp_seqs = {}
+wb = openpyxl.load_workbook(XLSX_FILE, data_only=True)
+ws = wb.active
+headers = [cell.value for cell in ws[1]]
+for row in ws.iter_rows(min_row=2, values_only=True):
+    r = dict(zip(headers, row))
+    acc = str(r["matched_id"]).strip() if r["matched_id"] else ""
+    seq = str(r["full_rdrp_seq"]).strip() if r["full_rdrp_seq"] else ""
+    if acc and seq:
+        rdrp_seqs[acc] = seq
+
+# rest of the code unchanged
+hit_to_query = {}
+for xml_file in os.listdir(RESULTS_DIR):
+    if not xml_file.endswith(".xml"):
+        continue
+    query_acc = xml_file.replace(".xml", "")
+    with open(os.path.join(RESULTS_DIR, xml_file)) as f:
+        record = NCBIXML.read(StringIO(f.read()))
+    for alignment in record.alignments:
+        parts = alignment.title.split("|")
+        hit_acc = parts[1].strip() if len(parts) >= 2 else alignment.accession
+        if hit_acc not in hit_to_query:
+            hit_to_query[hit_acc] = query_acc
+
+with open(INPUT_FASTA) as f:
+    lines = f.read().splitlines()
+
+output = []
+missing = []
+for i in range(0, len(lines), 2):
+    header = lines[i]
+    seq_line = lines[i + 1] if i + 1 < len(lines) else ""
+    acc = header.lstrip(">").strip()
+
+    rdrp = rdrp_seqs.get(acc)
+    if not rdrp:
+        query_acc = hit_to_query.get(acc)
+        if query_acc:
+            rdrp = rdrp_seqs.get(query_acc)
+
+    if rdrp:
+        seq_line = f"{seq_line}:{rdrp}"
+    else:
+        missing.append(acc)
+
+    output.append(header)
+    output.append(seq_line)
+
+with open(OUTPUT_FASTA, "w") as f:
+    f.write("\n".join(output) + "\n")
+
+print(f"Done. Updated {len(output)//2} entries.")
+if missing:
+    print(f"Still missing RdRp seq for: {', '.join(missing)}")
