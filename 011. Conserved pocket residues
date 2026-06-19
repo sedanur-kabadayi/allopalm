@@ -1,0 +1,98 @@
+## Conserved Pocket Residues (MSA + Frequency)
+
+from collections import Counter
+
+# Input files (set these paths):
+RDRP_MSA_FASTA  = "rdrp_39_msa.fasta"    # mafft --auto unique_rdrp.fasta > rdrp_39_msa.fasta
+PALM_MSA_FASTA  = "palmcore_72_msa.fasta" # mafft --auto corona_core_final.fasta > palmcore_72_msa.fasta
+OUTPUT_CSV      = "consensus_pocket_residues.csv"
+
+# Reference sequences for MSA position lookup
+REF_MID         = "YP_009725307.1"  # SARS-CoV-2 nsp12
+REF_SOTU        = "u944"
+PALM_RDRP_START = 465               # rdrp_start for u944 from residue_mapping.csv
+N_RDRP          = 39                # number of RdRp structures
+N_PALM          = 72                # number of palmcore structures
+
+def load_msa(fasta_file):
+    seqs = {}
+    current_id, current_seq = None, []
+    with open(fasta_file) as f:
+        for line in f:
+            line = line.strip()
+            if line.startswith(">"):
+                if current_id: seqs[current_id] = "".join(current_seq)
+                current_id = line[1:].split()[0]; current_seq = []
+            else: current_seq.append(line)
+        if current_id: seqs[current_id] = "".join(current_seq)
+    return seqs
+
+rdrp_msa = load_msa(RDRP_MSA_FASTA)
+palm_msa  = load_msa(PALM_MSA_FASTA)
+
+def cons_per_position(msa_seqs):
+    result = []
+    for i in range(len(msa_seqs[0])):
+        col = [s[i] for s in msa_seqs if s[i] != '-']
+        if col:
+            mc = Counter(col).most_common(1)[0]
+            result.append((round(mc[1]/len(col)*100, 1), mc[0]))
+        else: result.append((0, '-'))
+    return result
+
+cons_rdrp = cons_per_position(list(rdrp_msa.values()))
+cons_palm = cons_per_position(list(palm_msa.values()))
+
+def res_to_msa_map(msa_seq):
+    m = {}; n = 0
+    for i, aa in enumerate(msa_seq):
+        if aa != '-': n += 1; m[n] = i
+    return m
+
+# Count residue frequency across all consensus pockets
+rdrp_residue_count = Counter()
+for mid, pockets in consensus_rdrp.items():
+    seen = set()
+    for pocket in pockets: seen |= pocket["residues"]
+    rdrp_residue_count.update(seen)
+
+palm_residue_count = Counter()
+for sotu, pockets in consensus_palm.items():
+    seen = set()
+    for pocket in pockets: seen |= pocket["residues_rdrp"]
+    palm_residue_count.update(seen)
+
+# Residues in BOTH
+common_res = set(rdrp_residue_count.keys()) & set(palm_residue_count.keys())
+# → 308 residues
+
+rdrp_res_map = res_to_msa_map(rdrp_msa[REF_MID])
+palm_res_map = res_to_msa_map(palm_msa[REF_SOTU])
+
+results = []
+for res in sorted(common_res):
+    rdrp_cons, rdrp_aa = (0, '-')
+    if res in rdrp_res_map:
+        rdrp_cons, rdrp_aa = cons_rdrp[rdrp_res_map[res]]
+    palm_cons = 0
+    palm_res = res - PALM_RDRP_START + 1
+    if palm_res > 0 and palm_res in palm_res_map:
+        palm_cons, _ = cons_palm[palm_res_map[palm_res]]
+    results.append({
+        "rdrp_residue":              f"D_{res}",
+        "amino_acid":                rdrp_aa,
+        "rdrp_pocket_freq":          rdrp_residue_count[res],
+        "rdrp_pocket_pct":           round(rdrp_residue_count[res]/N_RDRP*100, 1),
+        "palmcore_pocket_freq":      palm_residue_count[res],
+        "palmcore_pocket_pct":       round(palm_residue_count[res]/N_PALM*100, 1),
+        "rdrp_seq_conservation":     rdrp_cons,
+        "palmcore_seq_conservation": palm_cons,
+        "avg_seq_conservation":      round((rdrp_cons+palm_cons)/2, 1)
+    })
+
+with open(OUTPUT_CSV, "w", newline="") as f:
+    writer = csv.DictWriter(f, fieldnames=results[0].keys())
+    writer.writeheader()
+    writer.writerows(results)
+
+print(f"Done: {OUTPUT_CSV} ({len(results)} residues)")
