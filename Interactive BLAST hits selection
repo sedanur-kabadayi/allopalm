@@ -1,0 +1,153 @@
+#Interactive: reads XMLs, shows top 3 hits per query, lets you choose one, fetches and saves to polyproteins/{query_id}.fasta 
+
+import os
+import time
+from io import StringIO
+from Bio.Blast import NCBIXML
+from Bio import Entrez, SeqIO
+from dotenv import load_dotenv
+
+load_dotenv()
+
+Entrez.email = os.environ.get("EMAIL")
+
+RESULTS_DIR = "blast_results"
+OUTPUT_DIR = "polyproteins"
+PROCESSED_LOG = "processed_queries.log"
+
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+
+def parse_top_hits(blast_record, n=3):
+    hits = []
+    for alignment in blast_record.alignments[:n]:
+        hsp = alignment.hsps[0]
+        parts = alignment.title.split("|")
+        accession = parts[1].strip() if len(parts) >= 2 else alignment.accession
+        hits.append({
+            "accession": accession,
+            "description": alignment.hit_def,
+            "evalue": hsp.expect,
+            "score": hsp.score,
+        })
+    return hits
+
+
+def fetch_sequence(accession):
+    handle = Entrez.efetch(db="protein", id=accession, rettype="fasta", retmode="text")
+    record = SeqIO.read(handle, "fasta")
+    handle.close()
+    return record
+
+
+def load_processed():
+    if not os.path.exists(PROCESSED_LOG):
+        return set()
+    with open(PROCESSED_LOG) as f:
+        return {line.strip() for line in f if line.strip()}
+
+
+def mark_processed(query_accession):
+    with open(PROCESSED_LOG, "a") as f:
+        f.write(query_accession + "\n")
+
+
+def current_selection(query_accession):
+    path = os.path.join(OUTPUT_DIR, f"{query_accession}.fasta")
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        header = f.readline().strip().lstrip(">")
+    return header
+
+
+def main():
+    xml_files = sorted(f for f in os.listdir(RESULTS_DIR) if f.endswith(".xml"))
+
+    if not xml_files:
+        print(f"No results found in {RESULTS_DIR}/. Run blast_submit.py first.")
+        return
+
+    processed = load_processed()
+    remaining = [f for f in xml_files if f.replace(".xml", "") not in processed]
+
+    print(f"Found {len(xml_files)} results, {len(remaining)} unprocessed.\n")
+
+    for xml_file in remaining:
+        query_accession = xml_file.replace(".xml", "")
+
+        with open(os.path.join(RESULTS_DIR, xml_file)) as f:
+            blast_record = NCBIXML.read(StringIO(f.read()))
+
+        hits = parse_top_hits(blast_record, n=3)
+
+        print(f"\n{'='*60}")
+        print(f"Query: {query_accession}")
+        print(f"{'='*60}")
+
+        if not hits:
+            print("  No hits found.")
+            mark_processed(query_accession)
+            continue
+
+        current = current_selection(query_accession)
+        if current:
+            print(f"  Current: {current}")
+
+        print("\n  Top 3 hits (Coronaviridae, refseq_protein):\n")
+        for i, hit in enumerate(hits, 1):
+            print(f"  [{i}] {hit['accession']}")
+            print(f"      {hit['description'][:80]}")
+            print(f"      E-value: {hit['evalue']:.2e}  Score: {hit['score']}")
+            print()
+
+        prompt = "  Enter 1/2/3 to fetch, 'k' to keep current, 's' to skip, 'q' to quit: "
+        print(prompt, end="")
+        choice = input().strip().lower()
+
+        if choice == "q":
+            print("Quitting.")
+            break
+
+        if choice == "s":
+            print("  Skipped.")
+            mark_processed(query_accession)
+            continue
+
+        if choice == "k":
+            if current:
+                print(f"  Kept: {current}")
+                mark_processed(query_accession)
+            else:
+                print("  Nothing saved yet, skipping.")
+                mark_processed(query_accession)
+            continue
+
+        try:
+            idx = int(choice) - 1
+            if idx < 0 or idx >= len(hits):
+                print("  Invalid choice, skipping.")
+                mark_processed(query_accession)
+                continue
+        except ValueError:
+            print("  Invalid input, skipping.")
+            mark_processed(query_accession)
+            continue
+
+        selected = hits[idx]
+        print(f"  Fetching sequence for {selected['accession']}...")
+        try:
+            record = fetch_sequence(selected["accession"])
+            out_path = os.path.join(OUTPUT_DIR, f"{query_accession}.fasta")
+            with open(out_path, "w") as out:
+                out.write(f">{record.id} {record.description}\n{str(record.seq)}\n")
+            print(f"  Saved to {out_path} ({len(record.seq)} aa)")
+        except Exception as e:
+            print(f"  Failed to fetch sequence: {e}")
+
+        mark_processed(query_accession)
+        time.sleep(1)
+
+
+if __name__ == "__main__":
+    main()
