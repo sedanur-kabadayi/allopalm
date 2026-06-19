@@ -1,0 +1,114 @@
+import os
+import time
+import urllib.parse
+import urllib.request
+from dotenv import load_dotenv
+
+load_dotenv()
+
+FASTAS_DIR = "fastas"
+RESULTS_DIR = "blast_results"
+BLAST_URL = "https://blast.ncbi.nlm.nih.gov/blast/Blast.cgi"
+POLL_INTERVAL = 15
+
+os.makedirs(RESULTS_DIR, exist_ok=True)
+
+
+def submit_blast(accession, sequence):
+    params = urllib.parse.urlencode({
+        "CMD": "Put",
+        "PROGRAM": "blastp",
+        "DATABASE": "refseq_protein",
+        "QUERY": sequence,
+        "ENTREZ_QUERY": "Coronaviridae[Organism]",
+        "HITLIST_SIZE": 10,
+        "FORMAT_TYPE": "XML",
+        "EMAIL": os.environ.get("EMAIL"),  # set in .env
+    }).encode()
+    req = urllib.request.Request(BLAST_URL, data=params)
+    with urllib.request.urlopen(req) as resp:
+        body = resp.read().decode()
+    for line in body.splitlines():
+        if "RID = " in line:
+            return line.split("RID = ")[1].strip()
+    raise RuntimeError(f"No RID returned for {accession}")
+
+
+def check_status(rid):
+    url = f"{BLAST_URL}?CMD=Get&FORMAT_OBJECT=SearchInfo&RID={rid}"
+    with urllib.request.urlopen(url) as resp:
+        body = resp.read().decode()
+    if "Status=READY" in body:
+        return "READY"
+    if "Status=FAILED" in body or "Status=UNKNOWN" in body:
+        return "FAILED"
+    return "WAITING"
+
+
+def fetch_xml(rid):
+    url = f"{BLAST_URL}?CMD=Get&FORMAT_TYPE=XML&RID={rid}"
+    with urllib.request.urlopen(url) as resp:
+        return resp.read().decode()
+
+
+def main():
+    fasta_files = sorted(f for f in os.listdir(FASTAS_DIR) if f.endswith(".fasta"))
+
+    # skip already-completed results
+    already_done = {f.replace(".xml", "") for f in os.listdir(RESULTS_DIR) if f.endswith(".xml")}
+    fasta_files = [f for f in fasta_files if f.replace(".fasta", "") not in already_done]
+
+    if not fasta_files:
+        print("All results already present in blast_results/")
+        return
+
+    print(f"Submitting {len(fasta_files)} BLAST jobs...")
+    jobs = {}  # accession -> RID
+    for i, fasta_file in enumerate(fasta_files):
+        accession = fasta_file.replace(".fasta", "")
+        with open(os.path.join(FASTAS_DIR, fasta_file)) as f:
+            lines = f.read().splitlines()
+        sequence = "".join(l for l in lines if not l.startswith(">"))
+        try:
+            rid = submit_blast(accession, sequence)
+            jobs[accession] = rid
+            print(f"  [{i+1}/{len(fasta_files)}] {accession} → RID {rid}")
+        except Exception as e:
+            print(f"  [{i+1}/{len(fasta_files)}] {accession} FAILED: {e}")
+        time.sleep(3)  # respect NCBI rate limit
+
+    print(f"\nPolling {len(jobs)} jobs every {POLL_INTERVAL}s...")
+    pending = dict(jobs)
+
+    while pending:
+        time.sleep(POLL_INTERVAL)
+        done = []
+        for accession, rid in pending.items():
+            try:
+                status = check_status(rid)
+            except Exception:
+                continue
+            if status == "READY":
+                try:
+                    xml = fetch_xml(rid)
+                    out_path = os.path.join(RESULTS_DIR, f"{accession}.xml")
+                    with open(out_path, "w") as f:
+                        f.write(xml)
+                    done.append(accession)
+                    print(f"  Done: {accession}")
+                except Exception as e:
+                    print(f"  Failed to retrieve {accession}: {e}")
+                    done.append(accession)
+            elif status == "FAILED":
+                print(f"  FAILED: {accession}")
+                done.append(accession)
+        for a in done:
+            del pending[a]
+        if pending:
+            print(f"  Still waiting: {len(pending)} jobs...")
+
+    print(f"\nDone. Results saved to {RESULTS_DIR}/")
+
+
+if __name__ == "__main__":
+    main()
