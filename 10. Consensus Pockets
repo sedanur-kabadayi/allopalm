@@ -1,0 +1,116 @@
+## Consensus Pockets (fpocket ∩ p2rank)
+# Threshold >=30 used in this code
+import csv
+from collections import defaultdict
+
+# Input files (set these paths):
+FPOCKET_RDRP_CSV   = "path/to/fpocket_rdrp_residues.csv"
+P2RANK_RDRP_CSV    = "path/to/p2rank_rdrp_residues.csv"
+FPOCKET_PALM_CSV   = "path/to/fpocket_palmcore_residues.csv"
+P2RANK_PALM_CSV    = "path/to/p2rank_palmcore_residues.csv"
+RESIDUE_MAPPING_CSV = "path/to/residue_mapping.csv"
+
+# ── RdRp consensus ───────────────────────────────────────────────
+fpocket_rdrp = defaultdict(dict)
+with open(FPOCKET_RDRP_CSV) as f:
+    for row in csv.DictReader(f):
+        mid = row["pdb"].split("_unrelaxed")[0]
+        d_res = set()
+        for r in row["residues"].strip().split():
+            parts = r.split("_")
+            if len(parts) >= 2 and parts[0] == "D":
+                try: d_res.add(int(parts[1]))
+                except: pass
+        fpocket_rdrp[mid][row["pocket"]] = d_res
+
+p2rank_rdrp = defaultdict(dict)
+with open(P2RANK_RDRP_CSV) as f:
+    for row in csv.DictReader(f):
+        mid = row["pdb"].split("_unrelaxed")[0]
+        d_res = set()
+        for r in row["residues"].strip().split():
+            parts = r.split("_")
+            if len(parts) >= 2 and parts[0] == "D":
+                try: d_res.add(int(parts[1]))
+                except: pass
+        p2rank_rdrp[mid][row["pocket"]] = {
+            "residues": d_res,
+            "probability": float(row["probability"]),
+            "score": float(row["score"])
+        }
+
+consensus_rdrp = defaultdict(list)
+for mid in p2rank_rdrp:
+    for p2k, p2d in p2rank_rdrp[mid].items():
+        if p2d["probability"] < 0.3: continue
+        best_overlap = max(
+            (len(p2d["residues"] & fp_res) / max(len(p2d["residues"]),1) * 100
+             for fp_res in fpocket_rdrp[mid].values()),
+            default=0
+        )
+        if best_overlap >= 30:
+            consensus_rdrp[mid].append({
+                "pocket": p2k,
+                "probability": p2d["probability"],
+                "score": p2d["score"],
+                "residues": p2d["residues"],
+                "fpocket_overlap": round(best_overlap, 1)
+            })
+# Result: 234 consensus pockets across 39/39 RdRp structures
+
+# ── Palmcore consensus (same logic, chain A → RdRp numbering) ────
+mapping = {}
+with open(RESIDUE_MAPPING_CSV) as f:
+    for row in csv.DictReader(f):
+        mapping[row["sotu_id"]] = int(row["rdrp_start"]) if row["rdrp_start"] else None
+
+fpocket_palm = defaultdict(dict)
+with open(FPOCKET_PALM_CSV) as f:
+    for row in csv.DictReader(f):
+        sotu = row["pdb"].split("_unrelaxed")[0]
+        if sotu not in mapping or not mapping[sotu]: continue
+        rs = mapping[sotu]
+        rdrp_res = set()
+        for r in row["residues"].strip().split():
+            parts = r.split("_")
+            if len(parts) >= 2 and parts[0] == "A":
+                try: rdrp_res.add(int(parts[1]) + rs - 1)
+                except: pass
+        fpocket_palm[sotu][row["pocket"]] = rdrp_res
+
+p2rank_palm = defaultdict(dict)
+with open(P2RANK_PALM_CSV) as f:
+    for row in csv.DictReader(f):
+        sotu = row["pdb"].split("_unrelaxed")[0]
+        if sotu not in mapping or not mapping[sotu]: continue
+        rs = mapping[sotu]
+        rdrp_res = set()
+        for r in row["residues"].strip().split():
+            parts = r.split("_")
+            if len(parts) >= 2 and parts[0] == "A":
+                try: rdrp_res.add(int(parts[1]) + rs - 1)
+                except: pass
+        p2rank_palm[sotu][row["pocket"]] = {
+            "residues": rdrp_res,
+            "probability": float(row["probability"]),
+            "score": float(row["score"])
+        }
+
+consensus_palm = defaultdict(list)
+for sotu in p2rank_palm:
+    for p2k, p2d in p2rank_palm[sotu].items():
+        if p2d["probability"] < 0.3: continue
+        best_overlap = max(
+            (len(p2d["residues"] & fr) / max(len(p2d["residues"]),1) * 100
+             for fr in fpocket_palm[sotu].values()),
+            default=0
+        )
+        if best_overlap >= 30:
+            consensus_palm[sotu].append({
+                "pocket": p2k,
+                "probability": p2d["probability"],
+                "score": p2d["score"],
+                "residues_rdrp": p2d["residues"],
+                "fpocket_overlap": round(best_overlap, 1)
+            })
+# Result: 68 consensus pockets across 40/72 palmcore structures
