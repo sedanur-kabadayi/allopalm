@@ -1,0 +1,76 @@
+## Final Filtering and Ranking
+
+import numpy as np, csv
+
+# Input/Output files:
+INPUT_CSV  = "consensus_pocket_residues.csv"
+OUTPUT_CSV = "pocket_region_ranking_filtered.csv"
+
+# Filtering thresholds:
+MIN_RDRP_PCT  = 30    # minimum pocket frequency % in RdRp structures
+MIN_PALM_PCT  = 12    # minimum pocket frequency % in palmcore structures
+MIN_AVG_CONS  = 80    # minimum average sequence conservation %
+
+# Clustering parameter:
+MAX_GAP = 8           # residues within this gap = same pocket region
+
+# Scoring weight:
+PALM_WEIGHT = 2       # palmcore weighted 2x (harder to detect in short structures)
+
+results = list(csv.DictReader(open(INPUT_CSV)))
+
+# Filter high-quality residues
+filtered = [r for r in results if
+    (float(r["rdrp_pocket_pct"]) >= MIN_RDRP_PCT or float(r["palmcore_pocket_pct"]) >= MIN_PALM_PCT)
+    and float(r["avg_seq_conservation"]) >= MIN_AVG_CONS]
+
+# Sort by residue number
+sorted_res = sorted(filtered, key=lambda x: int(x["rdrp_residue"].split("_")[1]))
+
+# Cluster residues within gap ≤ MAX_GAP = same pocket region
+clusters = []
+current = [sorted_res[0]]
+for r in sorted_res[1:]:
+    curr = int(r["rdrp_residue"].split("_")[1])
+    prev = int(current[-1]["rdrp_residue"].split("_")[1])
+    if curr - prev <= MAX_GAP:
+        current.append(r)
+    else:
+        clusters.append(current)
+        current = [r]
+clusters.append(current)
+
+# Score each cluster
+cluster_results = []
+for cluster in clusters:
+    res_nums = [int(r["rdrp_residue"].split("_")[1]) for r in cluster]
+    avg_rdrp = np.mean([float(r["rdrp_pocket_pct"]) for r in cluster])
+    avg_palm = np.mean([float(r["palmcore_pocket_pct"]) for r in cluster])
+    avg_cons = np.mean([float(r["avg_seq_conservation"]) for r in cluster])
+    pct_100  = sum(1 for r in cluster if float(r["avg_seq_conservation"])==100) / len(cluster)*100
+
+    combined = (avg_rdrp + avg_palm*PALM_WEIGHT + avg_cons) / (2 + PALM_WEIGHT)
+
+    cluster_results.append({
+        "residue_range":  f"D_{min(res_nums)}-D_{max(res_nums)}",
+        "n_residues":     len(cluster),
+        "avg_rdrp_pct":   round(avg_rdrp, 1),
+        "avg_palm_pct":   round(avg_palm, 1),
+        "avg_cons":       round(avg_cons, 1),
+        "pct_100_cons":   round(pct_100, 1),
+        "combined_score": round(combined, 1),
+        "residues":       " ".join([r["rdrp_residue"] for r in cluster]),
+        "amino_acids":    "".join([r["amino_acid"] for r in cluster])
+    })
+
+cluster_results.sort(key=lambda x: -x["combined_score"])
+for i, c in enumerate(cluster_results, 1):
+    c["rank"] = i
+
+with open(OUTPUT_CSV, "w", newline="") as f:
+    writer = csv.DictWriter(f, fieldnames=cluster_results[0].keys())
+    writer.writeheader()
+    writer.writerows(cluster_results)
+
+print(f"Done: {OUTPUT_CSV} ({len(cluster_results)} pocket regions)")
+# Final output: 7 ranked pocket regions
