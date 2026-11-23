@@ -34,6 +34,7 @@ from virus_allostery.errors import PipelineError                   # noqa: E402
 from virus_allostery.family_presets import (LARGE_FAMILY,          # noqa: E402
                                             get_preset, list_families,
                                             metadata)
+from virus_allostery.ncbi import build_query                       # noqa: E402
 from virus_allostery.serratus import RELEASE, msa_path             # noqa: E402
 from virus_allostery.util import configure_logging, get_logger     # noqa: E402
 
@@ -101,8 +102,7 @@ complex:
 
 search:
   engine: mmseqs2
-  database: data/db/{slug}_nr
-  sensitivity: 7.5
+{database_lines}  sensitivity: 7.5
   max_seqs: 1000
   evalue: 1.0e-10
 
@@ -111,7 +111,7 @@ hit_selection:
   min_query_coverage_pct: 70
   max_evalue: 1.0e-20
   length_range: [{lo}, {hi}]        # UNVERIFIED
-  require_annotation_any: {annotations}
+{extract_lines}  require_annotation_any: {annotations}
   exclude_annotation_any: ["partial", "hypothetical", "putative"]
   annotation_fallback: true
   dedupe: {{by: taxid, identity_threshold: 0.98, keep: longest}}
@@ -183,13 +183,37 @@ def render(preset, msa: str, run_name: str, year: str) -> str:
         partners_inline = " []   # monomeric: steps 006 and 007 build a single chain"
         partners_block = ""
 
+    if preset.partners:
+        database_lines = f"  database: data/db/{slug}_nr\n"
+        if preset.source_names:
+            source_query = build_query(preset.name, preset.source_names, None,
+                                       extra=preset.source_filter)
+            database_lines += (
+                "  # The records that CONTAIN the polymerase: partners are looked for\n"
+                "  # inside them. Restricted (RefSeq), because the unrestricted query\n"
+                "  # matches millions of near-identical genomes.\n"
+                f"  ncbi_query: >-\n    {source_query}\n")
+    else:
+        database_lines = ("  # no database: steps 003-005 feed only partner retrieval and are\n"
+                          "  # skipped for a family without partners\n")
+
+    if preset.source_names:
+        extract_lines = ("  # The targets are polyproteins, so the length bound applies to the\n"
+                         "  # aligned region (the polymerase) and not to the whole record.\n"
+                         "  extract_aligned_region: true\n")
+        annotations = list(preset.require_annotation_any) + ["polyprotein"]
+    else:
+        extract_lines = ""
+        annotations = list(preset.require_annotation_any)
+
     return TEMPLATE.format(
+        database_lines=database_lines, extract_lines=extract_lines,
         family=preset.name, run_name=run_name, slug=slug, msa=msa,
         rdrp_name=preset.rdrp_name, motif=preset.anchor_motif,
         motif_provenance=preset.provenance or "not recorded",
         n_sotus=preset.n_sotus if preset.n_sotus is not None else "?",
         layout=preset.layout, lo=lo, hi=hi,
-        annotations=list(preset.require_annotation_any),
+        annotations=annotations,
         partners_inline=partners_inline, partners_block=partners_block,
         release=RELEASE, year=year)
 

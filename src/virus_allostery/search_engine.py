@@ -16,7 +16,7 @@ import csv
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .errors import PipelineError
 from .reference import is_refseq, organism_of
@@ -97,6 +97,43 @@ class Hit:
         return round((self.qend - self.qstart + 1) / self.qlen * 100.0, 2)
 
     @property
+    def target_span(self) -> Tuple[int, int]:
+        """1-based inclusive (start, end) of the aligned region of the target.
+
+        MMseqs2 reports forward coordinates for protein searches, but sorting
+        the pair keeps this right for an engine that reports a reversed one.
+        """
+        lo, hi = sorted((int(self.tstart), int(self.tend)))
+        return lo, hi
+
+    def has_span(self) -> bool:
+        lo, hi = self.target_span
+        return lo >= 1 and hi >= lo
+
+    def region_bounds(self, margin: int = 0) -> Tuple[int, int]:
+        """The aligned span widened by ``margin`` each side and clipped to the
+        target. Falls back to the whole target when no span was reported."""
+        if not self.has_span():
+            return 1, max(int(self.tlen), 1)
+        lo, hi = self.target_span
+        lo = max(1, lo - int(margin))
+        hi = hi + int(margin)
+        if self.tlen:
+            hi = min(hi, int(self.tlen))
+        return lo, hi
+
+    def region_length(self, margin: int = 0) -> int:
+        """Length of the aligned region -- what a mature protein inside a
+        polyprotein measures, as opposed to ``tlen``, the whole record."""
+        lo, hi = self.region_bounds(margin)
+        return hi - lo + 1
+
+    def region_sequence(self, margin: int = 0) -> str:
+        """The aligned region of the target, cut out of its full sequence."""
+        lo, hi = self.region_bounds(margin)
+        return (self.tseq or "")[lo - 1:hi]
+
+    @property
     def annotation(self) -> str:
         """Target description with the accession and organism stripped off."""
         header = (self.theader or "").strip()
@@ -137,6 +174,9 @@ class Hit:
             "qlen": self.qlen,
             "tlen": self.tlen,
             "query_coverage_pct": self.query_coverage_pct,
+            "region_start": self.region_bounds()[0],
+            "region_end": self.region_bounds()[1],
+            "region_length": self.region_length(),
             "organism": self.organism or "",
             "taxid": self.taxid or "",
             "is_refseq": int(self.is_refseq),

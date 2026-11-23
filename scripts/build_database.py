@@ -20,6 +20,7 @@ NCBI asks automated clients to identify themselves.  Pass ``--email`` or set
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import json
 import os
 import sys
@@ -50,6 +51,52 @@ def build_index(fasta: Path, database: Path) -> None:
              str(ensure_dir(database.parent / "tmp"))], logger=log, check=False)
 
 
+@dataclass
+class BuildJob:
+    """One NCBI fetch, and optionally the MMseqs2 index built from it."""
+
+    role: str                  # "reference" or "source"
+    query: str
+    fasta: Path
+    index: Optional[Path] = None
+
+
+def plan_jobs(config, paths) -> List[BuildJob]:
+    """What to fetch and build, decided from the config alone (no network).
+
+    Two different record sets are in play, and conflating them was a bug:
+
+    reference  the polymerase itself, as deposited as a mature protein. Step 002
+               matches each palmcore to one of these.
+    source     the records that *contain* the polymerase, which for a
+               same_polyprotein family means the polyprotein. Step 006 looks for
+               partners inside them. Built only when ``search.ncbi_query`` is
+               set; otherwise the search database is built from the reference
+               set, which is right when nothing lives in a polyprotein.
+
+    A monomeric family needs no search database at all: steps 003-005 feed only
+    partner retrieval and are skipped without partners.
+    """
+    reference = BuildJob(
+        role="reference",
+        query=config.require("taxon.ncbi_query"),
+        fasta=paths.resolve(config.require("taxon.reference_fasta")),
+    )
+    database = config.get("search.database", None)
+    database = paths.resolve(database) if database else None
+    source_query = config.get("search.ncbi_query", None)
+
+    jobs = [reference]
+    if database is None:
+        return jobs
+    if source_query:
+        jobs.append(BuildJob(role="source", query=" ".join(str(source_query).split()),
+                             fasta=Path(str(database) + ".source.faa"), index=database))
+    else:
+        reference.index = database
+    return jobs
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -62,6 +109,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="download sequences but do not build the index")
     parser.add_argument("--force", action="store_true",
                         help="re-download even if the FASTA already exists")
+    parser.add_argument("--max-records", type=int, default=5000,
+                        help="refuse a source query matching more records than this "
+                             "(default 5000); the reference set is not capped")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="print what would be fetched and built, then stop")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
@@ -70,6 +122,21 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     config = load_config(args.config)
     paths = paths_for(config)
+    jobs = plan_jobs(config, paths)
+
+    print()
+    for job in jobs:
+        print(f"  {job.role:<10} {job.fasta}")
+        print(f"  {'':<10} query: {job.query}")
+        if job.index:
+            print(f"  {'':<10} -> MMseqs2 index {job.index}")
+    if len(jobs) == 1 and jobs[0].index is None:
+        print("\n  No search database: steps 003-005 feed only partner retrieval and "
+              "are skipped for a family without partners.")
+    print()
+    if args.dry_run:
+        print("--dry-run: nothing fetched.")
+        return 0
 
     if not args.email:
         parser.error(
@@ -77,36 +144,46 @@ def main(argv: Optional[List[str]] = None) -> int:
             "Pass --email or set NCBI_EMAIL."
         )
 
-    query = config.require("taxon.ncbi_query")
-    fasta = paths.resolve(config.require("taxon.reference_fasta"))
-    database = paths.resolve(config.require("search.database"))
+    records = []
+    for job in jobs:
+        if job.fasta.exists() and not args.force:
+            n = len(read_fasta(job.fasta))
+            log.info("%s already exists (%d sequences); use --force to re-download",
+                     job.fasta, n)
+        else:
+            info = fetch_protein_fasta(
+                job.query, args.email, job.fasta, api_key=args.api_key,
+                max_records=args.max_records if job.role == "source" else None)
+            n = int(info["n_written"])
+            log.info("wrote %d sequences to %s", n, job.fasta)
+        records.append({"role": job.role, "ncbi_query": job.query,
+                        "n_sequences": n, "fasta": str(job.fasta),
+                        "fasta_sha256": sha256_file(job.fasta)})
 
-    if fasta.exists() and not args.force:
-        n_sequences = len(read_fasta(fasta))
-        log.info("%s already exists (%d sequences); use --force to re-download",
-                 fasta, n_sequences)
-    else:
-        info = fetch_protein_fasta(query, args.email, fasta, api_key=args.api_key)
-        n_sequences = int(info["n_written"])
-        log.info("wrote %d sequences to %s", n_sequences, fasta)
-
+    indexed = next((r for j, r in zip(jobs, records) if j.index), records[0])
     provenance = {
         "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "taxon": config.get("taxon.name"),
-        "ncbi_query": query,
-        "n_sequences": n_sequences,
-        "fasta": str(fasta),
-        "fasta_sha256": sha256_file(fasta),
+        # the indexed set, which is what a search actually runs against
+        "ncbi_query": indexed["ncbi_query"],
+        "n_sequences": indexed["n_sequences"],
+        "fasta": indexed["fasta"],
+        "fasta_sha256": indexed["fasta_sha256"],
+        "jobs": records,
         "mmseqs_version": tool_version("mmseqs"),
     }
 
-    if args.fasta_only:
-        log.info("--fasta-only: skipping the MMseqs2 index")
-    else:
-        build_index(fasta, database)
-        provenance["database"] = str(database)
-
-    provenance_path = Path(str(database) + ".provenance.json")
+    anchor = None
+    for job in jobs:
+        if job.index:
+            anchor = job.index
+            if args.fasta_only:
+                log.info("--fasta-only: skipping the MMseqs2 index")
+            else:
+                build_index(job.fasta, job.index)
+                provenance["database"] = str(job.index)
+    out_base = anchor if anchor is not None else jobs[0].fasta
+    provenance_path = Path(str(out_base) + ".provenance.json")
     ensure_dir(provenance_path.parent)
     provenance_path.write_text(json.dumps(provenance, indent=2))
     log.info("provenance written to %s", provenance_path)

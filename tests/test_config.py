@@ -169,11 +169,51 @@ class TestStepSkipping(unittest.TestCase):
         config = load_config(REPO / "config" / "coronaviridae.yaml")
         self.assertIsNone(should_skip(step_by_number(6), config))
 
-    def test_no_other_step_is_skipped_for_a_monomer(self):
+    def test_partner_only_steps_are_skipped_for_a_monomer(self):
+        """3-5 find the polyprotein a polymerase came from, for step 6 alone."""
         with tempfile.TemporaryDirectory() as tmp:
             config = load_config(write_config(Path(tmp), MINIMAL))
         skipped = [s.number for s in STEPS if should_skip(s, config)]
-        self.assertEqual(skipped, [6])
+        self.assertEqual(skipped, [3, 4, 5, 6])
+
+    def test_nothing_downstream_reads_the_skipped_steps(self):
+        """The reason the skip is safe: only step 6 consumes steps 3-5."""
+        import re
+        src = Path(__file__).resolve().parent.parent / "src" / "virus_allostery"
+        # the check must be able to fail: step 006 does read step 005
+        self.assertRegex((src / "s006_partners.py").read_text(), r"step_dir\(5\b")
+        for module in sorted(src.glob("s0*.py")):
+            number = int(module.name[1:4])
+            if number in (3, 4, 5, 6):
+                continue
+            text = module.read_text()
+            for reads in (3, 4, 5):
+                self.assertNotRegex(
+                    text, rf"step_dir\({reads}\b",
+                    f"{module.name} reads step {reads}'s output, so skipping it "
+                    "for a monomer would break this step")
+
+    def test_all_steps_run_when_partners_are_configured(self):
+        config = load_config(REPO / "config" / "coronaviridae.yaml")
+        self.assertEqual([s.number for s in STEPS if should_skip(s, config)], [])
+
+    def test_a_monomer_needs_no_search_database(self):
+        text = "\n".join(l for l in MINIMAL.splitlines()
+                         if "database: data/db/test" not in l and l.strip() != "search:")
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_config(write_config(Path(tmp), text))
+        self.assertFalse(config.has_partners)
+        self.assertIsNone(config.get("search.database", None))
+
+    def test_partners_without_a_database_is_an_error(self):
+        text = "\n".join(l for l in MINIMAL.splitlines()
+                         if "database: data/db/test" not in l and l.strip() != "search:")
+        text = text.replace("partners: []",
+                            "partners:\n    - {name: P, copies: 1, query_fasta: q.faa}")
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ConfigError) as ctx:
+                load_config(write_config(Path(tmp), text))
+        self.assertIn("search.database is required", str(ctx.exception))
 
     def test_every_step_has_a_module_and_a_directory(self):
         numbers = [s.number for s in STEPS]

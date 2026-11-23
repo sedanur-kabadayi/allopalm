@@ -47,6 +47,14 @@ class FamilyPreset:
     polyprotein_cleaved: bool = True
     require_annotation_any: List[str] = field(default_factory=list)
     partners: List[Dict] = field(default_factory=list)
+    #: NCBI protein names of the records that CONTAIN the polymerase, when it is
+    #: cleaved from a polyprotein that partners must be found in
+    source_names: List[str] = field(default_factory=list)
+    source_filter: str = ""
+    source_records: Optional[Dict] = None
+    #: what NCBI held when counted: records deposited as the mature protein vs
+    #: records named as a polyprotein
+    ncbi_mature: Optional[Dict] = None
     provenance: str = ""
     warn: str = ""
     notes: str = ""
@@ -104,12 +112,31 @@ class FamilyPreset:
                 "from Serratus. Supply taxon.palmdb_filter.sotu_ids_file by hand."
             )
         if not self.polyprotein_cleaved:
-            out.append(
-                "NCBI usually stores the whole polyprotein for this family, so a "
-                "length_range over the cleaved chain rejects every hit. Keep "
-                "hit_selection.extract_aligned_region on."
-            )
+            out.append(self._polyprotein_note())
         return out
+
+    def _polyprotein_note(self) -> str:
+        m = self.ncbi_mature or {}
+        if not m:
+            return (
+                "This polymerase is usually part of a polyprotein. Step 002 "
+                "matches palmcores to records deposited as the mature protein; "
+                "check how many exist at your length_range before running."
+            )
+        note = (
+            f"NCBI holds {m['count']:,} records deposited as the mature protein "
+            f"at length_range {m['bounds']}, against {m['polyprotein_named']:,} "
+            f"named as a polyprotein (counted {m['counted']}). Step 002 maps "
+            "palmcores onto the former; the polyproteins are not used, because "
+            "cutting the mature chain out of them needs boundaries this "
+            "pipeline does not have."
+        )
+        if self.n_sotus and m["count"] < self.n_sotus:
+            note += (
+                f" That is at most {m['count']:,} distinct full-length sequences "
+                f"for {self.n_sotus:,} sOTUs."
+            )
+        return note
 
 
 def load_table(path=None) -> Dict[str, Dict]:

@@ -36,10 +36,12 @@ OUT_ALL = "s005_hits_all.tsv"
 OUT_SELECTED = "s005_hits_selected.tsv"
 OUT_LOG = "s005_selection_log.tsv"
 OUT_FASTA = "selected_sources.faa"
+OUT_REGIONS = "selected_regions.faa"
 
 HIT_FIELDS = [
     "query", "target", "pident", "alnlen", "qstart", "qend", "tstart", "tend",
-    "evalue", "bits", "qlen", "tlen", "query_coverage_pct", "organism",
+    "evalue", "bits", "qlen", "tlen", "query_coverage_pct",
+    "region_start", "region_end", "region_length", "organism",
     "taxid", "is_refseq", "annotation", "theader",
 ]
 LOG_FIELDS = ["query", "target", "organism", "criterion", "detail"]
@@ -51,7 +53,8 @@ def plan(config, paths) -> StepPlan:
     return StepPlan(
         inputs=[paths.step_dir(4, create=False) / IN_HITS],
         outputs=[step_dir / OUT_ALL, step_dir / OUT_SELECTED,
-                 step_dir / OUT_LOG, step_dir / OUT_FASTA],
+                 step_dir / OUT_LOG, step_dir / OUT_FASTA]
+        + ([step_dir / OUT_REGIONS] if criteria.extract_aligned_region else []),
         parameters={"hit_selection": criteria.as_parameters()},
         tools=["mmseqs"] if criteria.dedupe_by == "identity" else [],
     )
@@ -141,9 +144,29 @@ def run(config, paths) -> StepResult:
         )
     fasta_path = write_fasta(step_dir / OUT_FASTA, records)
 
+    # Whole records stay in selected_sources.faa: step 006 needs the polyprotein
+    # to find partners inside it. The polymerase itself, cut out at the aligned
+    # span, goes to its own file so the two are never confused.
+    extra_outputs = []
+    if criteria.extract_aligned_region:
+        regions = []
+        for hit in result.selected:
+            if not hit.tseq:
+                continue
+            lo, hi = hit.region_bounds(criteria.region_margin)
+            regions.append(FastaRecord(
+                id=f"{hit.target}/{lo}-{hi}",
+                description=f"{hit.annotation} [aligned region of {hit.tlen} aa record]",
+                seq=hit.region_sequence(criteria.region_margin)))
+        extra_outputs.append(write_fasta(step_dir / OUT_REGIONS, regions))
+        sizes = sorted(len(r.seq) for r in regions)
+        log.info("extracted %d aligned region(s), %d-%d aa, from records of up to %d aa",
+                 len(regions), sizes[0], sizes[-1],
+                 max(h.tlen for h in result.selected))
+
     return StepResult(
         inputs=[hits_path],
-        outputs=[all_path, selected_path, log_path, fasta_path],
+        outputs=[all_path, selected_path, log_path, fasta_path, *extra_outputs],
         parameters={"hit_selection": criteria.as_parameters(),
                     "notes": result.notes},
         counts={

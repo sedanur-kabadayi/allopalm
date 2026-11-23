@@ -308,9 +308,14 @@ def validate(config: Config) -> None:
     engine = g("search.engine", "mmseqs2")
     if engine not in VALID_ENGINES:
         e.append(f"search.engine {engine!r} must be one of {sorted(VALID_ENGINES)}")
-    if engine == "mmseqs2" and not g("search.database", None):
-        e.append("search.database is required for the mmseqs2 engine "
-                 "(build it with scripts/build_database.py)")
+    if engine == "mmseqs2" and partners and not g("search.database", None):
+        e.append("search.database is required for the mmseqs2 engine when "
+                 "complex.partners is set, because partner retrieval searches it "
+                 "(build it with scripts/build_database.py). A family without "
+                 "partners needs no database.")
+    if g("search.ncbi_query", None) and not g("search.database", None):
+        e.append("search.ncbi_query builds the search database, so it needs "
+                 "search.database to say where it goes")
 
     # -- hit selection -----------------------------------------------------
     for key in ("min_identity_pct", "min_query_coverage_pct"):
@@ -318,6 +323,15 @@ def validate(config: Config) -> None:
         if value is not None and not (_is_number(value) and 0 <= value <= 100):
             e.append(f"hit_selection.{key} must be a percentage in 0..100")
     _check_range(e, g("hit_selection.length_range", None), "hit_selection.length_range")
+    extract = g("hit_selection.extract_aligned_region", False)
+    if not isinstance(extract, bool):
+        e.append("hit_selection.extract_aligned_region must be true or false")
+    margin = g("hit_selection.region_margin", 0)
+    if not (isinstance(margin, int) and not isinstance(margin, bool) and margin >= 0):
+        e.append("hit_selection.region_margin must be a non-negative integer")
+    source_query = g("search.ncbi_query", None)
+    if source_query is not None and not (isinstance(source_query, str) and source_query.strip()):
+        e.append("search.ncbi_query must be a non-empty string when set")
     dedupe_by = g("hit_selection.dedupe.by", "taxid")
     if dedupe_by not in VALID_DEDUPE_BY:
         e.append(f"hit_selection.dedupe.by {dedupe_by!r} must be one of {sorted(VALID_DEDUPE_BY)}")

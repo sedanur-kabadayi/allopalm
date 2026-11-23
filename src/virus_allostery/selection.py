@@ -53,6 +53,13 @@ class SelectionCriteria:
     #: when annotations are too inconsistent to filter on, drop the keyword
     #: criteria and say so rather than returning nothing
     annotation_fallback: bool = True
+    #: measure ``length_range`` on the aligned region rather than the whole
+    #: record. Needed when the targets are polyproteins: a 932-aa polymerase
+    #: inside a 7096-aa record fails a [800, 1100] bound on the record, and
+    #: passes it on the region.
+    extract_aligned_region: bool = False
+    #: residues kept either side of the aligned span when extracting
+    region_margin: int = 0
 
     @classmethod
     def from_config(cls, config, *, prefix: str = "hit_selection") -> "SelectionCriteria":
@@ -76,6 +83,8 @@ class SelectionCriteria:
                           if get(f"{prefix}.max_selected", None) is not None else None),
             warn_rejection_fraction=float(get(f"{prefix}.warn_rejection_fraction", 0.5)),
             annotation_fallback=bool(get(f"{prefix}.annotation_fallback", True)),
+            extract_aligned_region=bool(get(f"{prefix}.extract_aligned_region", False)),
+            region_margin=int(get(f"{prefix}.region_margin", 0) or 0),
         )
 
     def as_parameters(self) -> Dict:
@@ -90,6 +99,8 @@ class SelectionCriteria:
             "dedupe": {"by": self.dedupe_by, "identity_threshold": self.identity_threshold,
                        "keep": self.keep},
             "max_per_taxid": self.max_per_taxid,
+            "extract_aligned_region": self.extract_aligned_region,
+            "region_margin": self.region_margin,
         }
 
 
@@ -165,27 +176,44 @@ def _group_key(hit: Hit, by: str) -> Optional[str]:
     return None
 
 
-def _keep_sort_key(hit: Hit, keep: str):
+def length_function(criteria: "SelectionCriteria") -> Callable[[Hit], int]:
+    """How long a hit counts as being.
+
+    The whole record by default. With ``extract_aligned_region`` it is the
+    aligned region, so a polymerase inside a polyprotein is measured as a
+    polymerase and "longest" prefers the longer *region*, not the longer record
+    (pp1ab over pp1a would otherwise win for being a bigger polyprotein).
+    """
+    if criteria.extract_aligned_region:
+        margin = criteria.region_margin
+        return lambda hit: hit.region_length(margin)
+    return lambda hit: hit.tlen
+
+
+def _keep_sort_key(hit: Hit, keep: str, length_of: Optional[Callable[[Hit], int]] = None):
     """Sort key where the *smallest* wins, with a deterministic final tiebreak."""
+    length = (length_of or (lambda h: h.tlen))(hit)
     if keep == "longest":
-        return (-hit.tlen, hit.evalue, -hit.bits, hit.target)
+        return (-length, hit.evalue, -hit.bits, hit.target)
     if keep == "best_evalue":
-        return (hit.evalue, -hit.bits, -hit.tlen, hit.target)
+        return (hit.evalue, -hit.bits, -length, hit.target)
     if keep == "first_refseq":
-        return (0 if hit.is_refseq else 1, hit.evalue, -hit.bits, -hit.tlen, hit.target)
+        return (0 if hit.is_refseq else 1, hit.evalue, -hit.bits, -length, hit.target)
     return (hit.evalue, -hit.bits, hit.target)
 
 
-def pick_representative(hits: Sequence[Hit], keep: str) -> Hit:
+def pick_representative(hits: Sequence[Hit], keep: str,
+                        length_of: Optional[Callable[[Hit], int]] = None) -> Hit:
     """The representative of a group of equivalent hits.
 
     RefSeq is preferred as a tiebreak even when ``keep`` is not
     ``first_refseq``: between two otherwise equal records the curated one is
     the better representative.
     """
-    ordered = sorted(hits, key=lambda h: _keep_sort_key(h, keep))
-    best_key = _keep_sort_key(ordered[0], keep)
-    tied = [h for h in ordered if _keep_sort_key(h, keep)[:-1] == best_key[:-1]]
+    ordered = sorted(hits, key=lambda h: _keep_sort_key(h, keep, length_of))
+    best_key = _keep_sort_key(ordered[0], keep, length_of)
+    tied = [h for h in ordered
+            if _keep_sort_key(h, keep, length_of)[:-1] == best_key[:-1]]
     if len(tied) > 1:
         refseq = [h for h in tied if h.is_refseq]
         if refseq:
@@ -212,6 +240,7 @@ def select_hits(
     while the real implementation shells out to ``mmseqs easy-cluster``.
     """
     result = SelectionResult(n_input=len(hits))
+    length_of = length_function(criteria)
 
     def reject(hit: Hit, criterion: str, detail: str) -> None:
         result.rejections.append(
@@ -262,9 +291,15 @@ def select_hits(
             continue
         if criteria.length_range:
             lo, hi = criteria.length_range
-            if not (lo <= hit.tlen <= hi):
+            measured = length_of(hit)
+            if not (lo <= measured <= hi):
+                what = ("aligned region" if criteria.extract_aligned_region
+                        else "target length")
+                extra = (f" (of a {hit.tlen} aa record)"
+                         if criteria.extract_aligned_region and hit.tlen != measured
+                         else "")
                 reject(hit, "length_range",
-                       f"target length {hit.tlen} outside [{lo:g}, {hi:g}]")
+                       f"{what} {measured}{extra} outside [{lo:g}, {hi:g}]")
                 continue
         if criteria.exclude_taxids and (hit.taxid or "") in set(criteria.exclude_taxids):
             reject(hit, "exclude_taxids", f"taxid {hit.taxid} is excluded")
@@ -289,7 +324,7 @@ def select_hits(
 
     per_query: List[Hit] = []
     for query, group in by_query.items():
-        best = pick_representative(group, criteria.keep)
+        best = pick_representative(group, criteria.keep, length_function(criteria))
         per_query.append(best)
         for hit in group:
             if hit is not best:
@@ -329,7 +364,7 @@ def _dedupe(hits: List[Hit], criteria: SelectionCriteria, result: SelectionResul
                 groups[cluster].append(hit)
         kept = list(ungrouped)
         for cluster, group in groups.items():
-            representative = pick_representative(group, criteria.keep)
+            representative = pick_representative(group, criteria.keep, length_function(criteria))
             kept.append(representative)
             for hit in group:
                 if hit is not representative:
@@ -365,7 +400,7 @@ def _dedupe(hits: List[Hit], criteria: SelectionCriteria, result: SelectionResul
         if len(group) == 1:
             kept.append(group[0])
             continue
-        representative = pick_representative(group, criteria.keep)
+        representative = pick_representative(group, criteria.keep, length_function(criteria))
         kept.append(representative)
         for hit in group:
             if hit is not representative:
@@ -387,7 +422,7 @@ def _cap_per_taxid(hits: List[Hit], criteria: SelectionCriteria, reject) -> List
         else:
             groups.setdefault(key, []).append(hit)
     for key, group in groups.items():
-        ordered = sorted(group, key=lambda h: _keep_sort_key(h, criteria.keep))
+        ordered = sorted(group, key=lambda h: _keep_sort_key(h, criteria.keep, length_function(criteria)))
         kept.extend(ordered[: criteria.max_per_taxid])
         for hit in ordered[criteria.max_per_taxid:]:
             reject(hit, "max_per_taxid",

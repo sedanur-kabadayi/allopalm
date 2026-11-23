@@ -65,6 +65,12 @@ Coronaviridae:
   length_range: [850, 1000]
   layout: same_polyprotein
   polyprotein_cleaved: true
+  # Step 006 looks for nsp7/nsp8 INSIDE the polyprotein, so the search database
+  # must hold polyproteins -- RefSeq only. Without the filter this name matches
+  # over 4 million records, nearly all SARS-CoV-2 genomes.
+  source_names: ["replicase polyprotein 1ab", "ORF1ab polyprotein", "polyprotein 1ab"]
+  source_filter: "srcdb_refseq[Properties]"
+  source_records: {count: 59, counted: "2026-11-23"}
   require_annotation_any: ["RNA-dependent RNA polymerase", "RdRp", "nsp12"]
   partners:
     - {name: nsp7, copies: 1, length_range: [70, 100],
@@ -97,6 +103,8 @@ Flaviviridae:
   length_range: [550, 950]
   layout: monomeric
   polyprotein_cleaved: false
+  # Measured at 2026-11-23 with the preset's own protein names and length bounds.
+  ncbi_mature: {count: 94, polyprotein_named: 59895, bounds: [550, 950], counted: "2026-11-23"}
   require_annotation_any: ["NS5", "NS5B", "RNA-dependent RNA polymerase", "RdRp"]
   partners: []
   warn: >-
@@ -116,6 +124,8 @@ Picornaviridae:
   length_range: [440, 500]
   layout: monomeric
   polyprotein_cleaved: false
+  # Measured at 2026-11-23 with the preset's own protein names and length bounds.
+  ncbi_mature: {count: 760, polyprotein_named: 81018, bounds: [440, 500], counted: "2026-11-23"}
   require_annotation_any: ["3D", "3Dpol", "RNA-dependent RNA polymerase", "RdRp"]
   partners: []
   notes: >-
@@ -133,6 +143,8 @@ Caliciviridae:
   length_range: [480, 560]
   layout: monomeric
   polyprotein_cleaved: false
+  # Measured at 2026-11-23 with the preset's own protein names and length bounds.
+  ncbi_mature: {count: 159, polyprotein_named: 5602, bounds: [480, 560], counted: "2026-11-23"}
   require_annotation_any: ["NS7", "3D", "RNA-dependent RNA polymerase", "RdRp", "Pro-Pol"]
   partners: []
   notes: "Norovirus/Sapovirus; sometimes a stable 3CD-like Pro-Pol precursor."
@@ -161,8 +173,14 @@ Hepeviridae:
   length_range: [450, 550]
   layout: monomeric
   polyprotein_cleaved: false
+  # Measured at 2026-11-23 with the preset's own protein names and length bounds.
+  ncbi_mature: {count: 4, polyprotein_named: 3432, bounds: [450, 550], counted: "2026-11-23"}
   require_annotation_any: ["RNA-dependent RNA polymerase", "RdRp", "non-structural polyprotein", "ORF1"]
   partners: []
+  warn: >-
+    Not runnable in practice at this length range. Extracting the RdRp from the
+    ORF1 polyproteins would fix that, but needs mature-chain boundaries this
+    pipeline does not yet have.
   notes: "NCBI records are usually the ~1700 aa ORF1; needs domain extraction."
 
 Astroviridae:
@@ -175,6 +193,8 @@ Astroviridae:
   length_range: [480, 560]
   layout: monomeric
   polyprotein_cleaved: false
+  # Measured at 2026-11-23 with the preset's own protein names and length bounds.
+  ncbi_mature: {count: 456, polyprotein_named: 152, bounds: [480, 560], counted: "2026-11-23"}
   require_annotation_any: ["ORF1b", "nsp1b", "RNA-dependent RNA polymerase", "RdRp"]
   partners: []
   notes: "Translated by ribosomal frameshift as an nsp1ab polyprotein."

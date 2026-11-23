@@ -363,10 +363,16 @@ alignment at all:
 - **Scale.** The coronavirus run was 81 sOTUs. Rhabdoviridae is 976,
   Picornaviridae 631, Fiersviridae 29,108. Nothing subsamples for you;
   `new_family.py` warns and you decide.
-- **Polyproteins.** For Picornaviridae, Hepeviridae and Flaviviridae, NCBI
-  usually stores the whole polyprotein, so a `length_range` over the cleaved
-  chain rejects every hit and step 005 aborts. Those presets set
-  `polyprotein_cleaved: false`.
+- **Polyproteins.** Two different things, and they were once confused.
+  *Monomeric* families whose polymerase is cleaved from a polyprotein
+  (Picornaviridae, Flaviviridae, Hepeviridae, Astroviridae, Caliciviridae) are
+  not blocked by it: step 002 matches palmcores to records deposited as the
+  mature protein, and steps 003-005, which only feed partner retrieval, are
+  skipped. What limits them is how many such records exist, which the presets
+  record with a date (Picornaviridae 760, Astroviridae 456, Caliciviridae 159,
+  Flaviviridae 94, **Hepeviridae 4**). *Families with partners cleaved from the
+  same polyprotein* (Coronaviridae) genuinely need the polyprotein, because step
+  006 looks for nsp7 and nsp8 inside it. See the next section.
 - **Intra-family splits.** Orthoflavivirus `NS5` is ~900 aa; Hepacivirus
   `NS5B` is ~590 aa. One alignment over both is mostly gaps. Filter to a genus.
 - **Permuted palms.** Birnaviridae's palm runs C-A-B, which is how PalmDB
@@ -409,6 +415,36 @@ CROSS-CHECK FAILED against reference.rdrp_accession YP_009725307.1:
 What it cannot catch is a structure and a sequence that share the *same* wrong
 convention, which is why the proposal is printed for a human rather than
 applied silently.
+
+### Polyprotein sources (same_polyprotein with partners)
+
+For Coronaviridae the partners nsp7 and nsp8 are cleaved from the same ORF1ab
+polyprotein as nsp12, so step 006 has to search *inside the polyprotein*. That
+needs a different set of records from the one step 002 uses:
+
+| set | holds | used by | built from |
+|---|---|---|---|
+| reference | the polymerase as a mature protein | step 002 | `taxon.ncbi_query` |
+| source | the polyprotein containing it | steps 004-006 | `search.ncbi_query` |
+
+`build_database.py` builds both (`--dry-run` shows the plan). The source query
+**must be restricted**: `"ORF1ab polyprotein"` within Coronaviridae matches over
+four million records, nearly all SARS-CoV-2 genomes. With `srcdb_refseq[Properties]`
+it is 59, which is what the original BLAST search used (`refseq_protein`), and
+the build refuses anything over `--max-records` (default 5000) rather than
+quietly truncating.
+
+Because the hits are polyproteins, set `hit_selection.extract_aligned_region:
+true`. `length_range` is then measured on the aligned region instead of the
+record: a 932-aa polymerase inside a 7096-aa record fails `[800, 1100]` on the
+record and passes it on the region. Step 005 writes the cut-out regions to
+`selected_regions.faa` and keeps the whole records in `selected_sources.faa`,
+which step 006 needs.
+
+Verified on the real SARS-CoV-2 RefSeq polyprotein (YP_009724389.1): steps
+004-006 recover nsp12 at 4393-5324, nsp7 at 3860-3942 and nsp8 at 3943-4140,
+each byte-identical to the mature protein. Without the option, the same hit is
+rejected as too long and step 005 aborts, which is the failure this fixes.
 
 ### Partner query FASTAs
 
@@ -547,6 +583,7 @@ suite runs in well under a second on a ten-sequence fixture set.
 | `test_frustration.py` | class-mapping verification, sequence validation, the identity split |
 | `test_config.py` | defaults, validation, step skipping |
 | `test_pdb_frame.py` | frame derivation from a structure, the cross-check, percentile thresholds |
+| `test_polyprotein_extraction.py` | aligned-region selection, the real SARS-CoV-2 polyprotein through steps 004-006, the database plan |
 | `test_ncbi_queries.py` | Entrez query building, length filtering, the partner fetcher |
 | `test_family_presets.py` | the preset table, Serratus reader, layout vocabulary, scaffolder |
 | `test_palmdb_taxonomy.py` | the PalmDB cross-check: four buckets, step 001 integration, the script |

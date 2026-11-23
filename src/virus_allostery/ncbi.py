@@ -49,9 +49,30 @@ def build_query(taxon: str, protein_names: List[str],
     return query
 
 
+def check_record_budget(total: int, max_records: Optional[int], query: str) -> None:
+    """Refuse a query that matches far more records than a database should hold.
+
+    This is a guard rather than a truncation: taking "the first N" of millions
+    of records would silently bias the set toward whatever NCBI sorts first.
+    The case that motivated it: ``"ORF1ab polyprotein"`` within Coronaviridae
+    matches over four million records, nearly all SARS-CoV-2 genomes, where
+    RefSeq alone is 59.
+    """
+    if max_records and total > max_records:
+        raise ValidationError(
+            f"the query matches {total:,} records, over the limit of "
+            f"{max_records:,}:\n  {query}\n"
+            "  A database of near-identical genomes adds no diversity and costs "
+            "a great deal. Restrict it -- for instance add "
+            "AND srcdb_refseq[Properties] -- or raise --max-records if you "
+            "really mean it."
+        )
+
+
 def fetch_protein_fasta(query: str, email: str, out_path, *,
                         api_key: Optional[str] = None,
                         max_sequences: Optional[int] = None,
+                        max_records: Optional[int] = None,
                         sleep: float = 0.4) -> Dict[str, object]:
     """Run an Entrez search and write the matching proteins as FASTA.
 
@@ -80,6 +101,7 @@ def fetch_protein_fasta(query: str, email: str, out_path, *,
             "families and between submitters."
         )
 
+    check_record_budget(total, max_records, query)
     wanted = min(total, max_sequences) if max_sequences else total
     if wanted < total:
         log.info("%d records match; taking the first %d", total, wanted)

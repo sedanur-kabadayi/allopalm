@@ -106,6 +106,15 @@ complex:
 search:
   engine: mmseqs2
   database: data/db/coronaviridae_nr    # built by scripts/build_database.py
+  # The records that CONTAIN nsp12: step 006 looks for nsp7 and nsp8 inside the
+  # polyprotein, so these must be polyproteins -- not the nsp12-sized records
+  # taxon.ncbi_query fetches. RefSeq only, as the original BLAST was
+  # (refseq_protein); without the filter this matches over 4 million records,
+  # nearly all SARS-CoV-2 genomes. 59 records when counted 2026-11-23.
+  ncbi_query: >-
+    "Coronaviridae"[Organism] AND ("replicase polyprotein 1ab"[Protein Name] OR
+    "ORF1ab polyprotein"[Protein Name] OR "polyprotein 1ab"[Protein Name]) AND
+    srcdb_refseq[Properties]
   sensitivity: 7.5
   max_seqs: 1000
   evalue: 1.0e-10
@@ -115,6 +124,10 @@ hit_selection:
   min_query_coverage_pct: 70
   max_evalue: 1.0e-20
   length_range: [800, 1100]
+  # The hits are polyproteins (pp1ab is 7096 aa), so the bound above is applied
+  # to the aligned region -- nsp12, 932 aa -- not to the whole record. Without
+  # this every hit is rejected as too long.
+  extract_aligned_region: true
   require_annotation_any: ["RNA-dependent RNA polymerase", "RdRp", "nsp12",
                            "polyprotein", "orf1ab"]
   exclude_annotation_any: ["partial", "hypothetical", "putative"]

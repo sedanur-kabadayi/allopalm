@@ -133,7 +133,21 @@ complex:
 # --------------------------------------------------------------------------
 search:
   engine: mmseqs2                      # mmseqs2 | blastp
+  # Needed ONLY when complex.partners is set: steps 003-005 find the record each
+  # polymerase came from so step 006 can look for partners in it, and nothing
+  # else reads their output. A family without partners skips them and needs no
+  # database -- delete this line.
   database: data/db/<family>_nr        # built by scripts/build_database.py
+
+  # Optional. The records that CONTAIN the polymerase, when partners are cleaved
+  # from the same polyprotein (layout: same_polyprotein). They must be
+  # polyproteins, not the polymerase-sized records taxon.ncbi_query fetches, or
+  # step 006 searches for nsp7 inside nsp12 and finds nothing. Restrict it:
+  # unrestricted, "ORF1ab polyprotein" within Coronaviridae is over 4 million
+  # records, almost all SARS-CoV-2 genomes; with srcdb_refseq[Properties] it is 59.
+  # build_database.py refuses a query matching more than --max-records (5000).
+  # ncbi_query: >-
+  #   "<Family>"[Organism] AND ("<polyprotein name>"[Protein Name]) AND srcdb_refseq[Properties]
   sensitivity: 7.5
   max_seqs: 1000
   evalue: 1.0e-10
@@ -143,6 +157,13 @@ hit_selection:
   min_query_coverage_pct: 70
   max_evalue: 1.0e-20
   length_range: [<min_aa>, <max_aa>]
+  # Measure length_range on the ALIGNED REGION instead of the whole record. Turn
+  # this on when the hits are polyproteins: a 932-aa polymerase inside a
+  # 7096-aa record fails a [800, 1100] bound on the record and passes it on the
+  # region. Also writes selected_regions.faa. Whole records stay in
+  # selected_sources.faa, because step 006 needs the polyprotein.
+  extract_aligned_region: false
+  region_margin: 0                     # residues kept either side of the aligned span
 
   # CASE-INSENSITIVE SUBSTRINGS. This is the field most likely to be wrong for
   # a new family: "nsp12" is coronavirus vocabulary, Flaviviridae says NS5,

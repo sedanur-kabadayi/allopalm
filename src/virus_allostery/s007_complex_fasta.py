@@ -36,7 +36,6 @@ from .util import (FastaRecord, ensure_dir, get_logger, read_fasta, read_table,
 SPEC = step_by_number(7)
 log = get_logger(SPEC.module)
 
-IN_SELECTED = "s005_hits_selected.tsv"
 IN_PARTNERS = "partner_sequences.tsv"
 IN_MAPPING = "palmcore_rdrp_mapping.csv"
 IN_PALMCORE = "palmcore.faa"

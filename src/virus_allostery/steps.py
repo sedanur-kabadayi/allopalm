@@ -36,12 +36,19 @@ STEPS: List[StepSpec] = [
              "Palmcore sequences from PalmDB, filtered to the target taxon"),
     StepSpec(2, "rdrp", "s002_rdrp",
              "Full-length polymerase sequences matched to each palmcore"),
+    # Steps 3-5 exist only to find the record each polymerase came from, so
+    # that step 6 can look for partners inside it. Nothing else reads their
+    # output, so a family without partners skips them -- along with the database
+    # build and the risk of an abort that serves no purpose.
     StepSpec(3, "query_fasta", "s003_query_fasta",
-             "Per-accession query FASTA for the homology search"),
+             "Per-accession query FASTA for the homology search",
+             skip_when="no_partners"),
     StepSpec(4, "search", "s004_search",
-             "Homology search against the pinned local database"),
+             "Homology search against the pinned local database",
+             skip_when="no_partners"),
     StepSpec(5, "select_hits", "s005_select_hits",
-             "Deterministic hit selection with an auditable rejection log"),
+             "Deterministic hit selection with an auditable rejection log",
+             skip_when="no_partners"),
     StepSpec(6, "partners", "s006_partners",
              "Partner subunit retrieval, one search per configured partner",
              skip_when="no_partners"),
@@ -80,5 +87,8 @@ def should_skip(spec: StepSpec, config) -> Optional[str]:
     if spec.skip_when == "no_partners":
         partners = config.get("complex.partners", []) or []
         if not partners:
-            return "config declares no partners (monomeric polymerase)"
+            if spec.number == 6:
+                return "config declares no partners (monomeric polymerase)"
+            return ("config declares no partners; this step only feeds "
+                    "partner retrieval (step 006)")
     return None
