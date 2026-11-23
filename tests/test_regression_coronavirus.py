@@ -68,15 +68,13 @@ def _tier2_inputs(run_dir: Path):
     ]
 
 
-def _letters(value: str) -> str:
-    """The amino-acid string with whitespace removed.
+def _cells(row: dict) -> dict:
+    """Row with every cell whitespace-normalised, for exact comparison.
 
-    The committed `012. Final filtering and ranking of pockets` joins the
-    letters with "" while the results file on disk separates them with spaces,
-    so that one column is compared on content and order rather than spacing.
-    Everything else is compared exactly.
+    Every column is compared exactly, ``amino_acids`` included: step 012 writes
+    it space-separated, matching the published file.
     """
-    return "".join(str(value).split())
+    return {k: " ".join(str(v).split()) for k, v in row.items()}
 
 
 class CoronavirusFixture(unittest.TestCase):
@@ -149,9 +147,31 @@ class TestTier1Ranking(CoronavirusFixture):
 
     def test_amino_acid_strings_match(self):
         for actual, expected in zip(self.actual, self.expected):
-            self.assertEqual(_letters(actual["amino_acids"]),
-                             _letters(expected["amino_acids"]),
+            self.assertEqual(_cells(actual)["amino_acids"],
+                             _cells(expected)["amino_acids"],
                              f"amino acids changed for {expected['residue_range']}")
+
+    def test_one_letter_per_residue(self):
+        for region in self.actual:
+            self.assertEqual(len(region["amino_acids"].split()),
+                             len(region["residues"].split()),
+                             f"{region['residue_range']} has a letter count that "
+                             "does not line up with its residue list")
+
+    def test_every_column_matches_cell_for_cell(self):
+        """The whole table, not just the columns singled out above."""
+        for actual, expected in zip(self.actual, self.expected):
+            a, e = _cells(actual), _cells(expected)
+            for column in e:
+                if column in {"n_residues", "avg_rdrp_pct", "avg_palm_pct",
+                              "avg_cons", "pct_100_cons", "combined_score"}:
+                    self.assertAlmostEqual(
+                        float(a[column]), float(e[column]), places=4,
+                        msg=f"{column} changed for {e['residue_range']}")
+                else:
+                    self.assertEqual(
+                        a[column], e[column],
+                        f"{column} changed for {e['residue_range']}")
 
     def test_the_rounding_boundary_case(self):
         """avg_cons for D_574-D_588 is exactly 94.55 before rounding.

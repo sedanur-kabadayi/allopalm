@@ -138,7 +138,11 @@ def score_cluster(cluster: List[Dict], weights: Dict[str, float]) -> Dict:
         "pct_100_cons": round(fully_conserved / len(cluster) * 100, 1),
         "combined_score": round(combined, 1),
         "residues": " ".join(r["rdrp_residue"] for r in cluster),
-        "amino_acids": "".join(r["amino_acid"] for r in cluster),
+        # Space-separated so each letter lines up with its residue in the
+        # column above. The committed `012. Final filtering and ranking of
+        # pockets` used "".join, but the published results file is spaced and
+        # that is the form being matched.
+        "amino_acids": " ".join(r["amino_acid"] for r in cluster),
     }
 
 

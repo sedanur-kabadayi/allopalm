@@ -145,7 +145,10 @@ class TestRanking(MiniPipelineTestCase):
         regions = {r["residue_range"]: r for r in
                    self.table(12, "pocket_region_ranking.csv")}
         # residues 20,21,22,23,24,25,26,30 of MKTAYIAKQRQISFVKSHFSSDDAPKGLNVEQWRTYCMLE
-        self.assertEqual(regions["D_20-D_30"]["amino_acids"], "SSDDAPKV")
+        # One letter per residue, in the same order and spacing as `residues`.
+        self.assertEqual(regions["D_20-D_30"]["amino_acids"], "S S D D A P K V")
+        self.assertEqual(len(regions["D_20-D_30"]["amino_acids"].split()),
+                         len(regions["D_20-D_30"]["residues"].split()))
 
 
 class TestFrustrationStep(MiniPipelineTestCase):

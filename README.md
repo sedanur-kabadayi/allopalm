@@ -440,9 +440,9 @@ instead of from literals. `config/coronaviridae.yaml` carries the values that
 were in the code, so the coronavirus run is the same run.
 
 Verified, not assumed: fed the original `consensus_pocket_residues.csv` (308
-residues), step 012 reproduces all seven ranked regions — same ranges, same
-order, same ranks, same residue lists, and every numeric column identical. See
-tier 1 of the regression test.
+residues), step 012 reproduces all seven ranked regions **cell for cell** —
+every column of every row, not just the ones singled out in the tests. See tier
+1 of the regression test.
 
 Two things that fell out of doing that:
 
@@ -455,13 +455,13 @@ cell of the published result sits on such a boundary — `avg_cons` for
 pins the value. Python's answer is arguably the more correct one; changing it
 is a decision about the data rather than a refactor, so it has not been made.
 
-**The committed step 012 cannot have produced the results file on disk.** It
-builds `amino_acids` with `"".join(...)` → `KPGGSGDATTANSI`, but
-`pocket_region_ranking_filtered.csv` holds `K P G G S G D A T T A N S I`, which
-aligns letter-for-letter with the space-separated `residues` column. The
-committed behaviour is kept, and the test compares that one column on content
-and order rather than spacing. If the spaced form is the one you want, it is a
-one-character change.
+**`amino_acids` is space-separated, which the committed step 012 was not.** The
+committed script used `"".join(...)` → `KPGGSGDATTANSI`, but the published
+`pocket_region_ranking_filtered.csv` holds `K P G G S G D A T T A N S I`, so
+the committed script cannot have produced it. The published form is the one
+being matched, because it lines each letter up with its residue in the
+`residues` column above. A test asserts the two columns always have the same
+number of entries.
 
 One exception worth knowing: the Entrez query in `002. RdRp` used
 `800:1100[Sequence Length]`, while the brief's example config said
