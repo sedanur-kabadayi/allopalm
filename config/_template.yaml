@@ -30,10 +30,10 @@ taxon:
     palmdb_url: https://s3.amazonaws.com/palm.db/palmdb.current.tar.gz
 
     # Optional: cross-check the id list against PalmDB's family labels
-    # (u_tax.tsv). A CHECK, not a selector -- a family label gives a pool about
-    # an order of magnitude larger than a tree-based list, and for
-    # Serratus-derived palmprints the label is predicted from a 40%-identity
-    # consensus. It flags ids PalmDB labels as a DIFFERENT family (a mistyped
+    # (u_tax.tsv). A CHECK, not a selector -- the labels are partial (for
+    # Serratus-derived palmprints they are predicted from a 40%-identity
+    # consensus) and the file only covers the sOTUs that existed in its release.
+    # It flags ids PalmDB labels as a DIFFERENT family (a mistyped
     # id, or a list built for the wrong family). Ids with no label, or not in
     # the file, are reported but are not findings.
     # taxonomy_tsv: data/palmdb/u_tax.tsv

@@ -2,9 +2,12 @@
 
 PalmDB ships ``u_tax.tsv``: one row per unique palmprint with its phylum,
 class, order, family, genus and species.  That is **not** a way to *select*
-sOTUs -- a family label gives a pool roughly an order of magnitude larger than
-a curated phylogeny-based list, and for Serratus-derived palmprints the labels
-are predicted from a 40%-identity consensus rather than taken from NCBI.
+sOTUs.  The labels are partial -- for Serratus-derived palmprints they are
+predicted from a 40%-identity consensus rather than taken from NCBI -- and the
+file only covers the sOTUs that existed in its release, so a family filter
+cannot see ones added since.  (Mind the units: ``u_tax.tsv`` labels unique
+palmprints, which are not the same thing as the sOTU representatives a list
+holds.)
 
 It is a good way to *check* a list.  Each id lands in one of four buckets:
 

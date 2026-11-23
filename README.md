@@ -191,15 +191,25 @@ cat palmcore/*.palmcore.faa > all_palmcore.faa
 
 You also need `label_sotu.tsv` from the same release and a one-per-line list of
 the sOTU ids for your family (`taxon.palmdb_filter.sotu_ids_file`). The
-coronavirus list was taken from the Serratus tree at
-<https://serratus.io/trees>; that selection stays a manual step.
+coronavirus list is every sequence in the Serratus Coronaviridae tree at
+<https://serratus.io/trees>, downloaded as an MSA: 81 records, and the ids and
+the sequences match the list and `sotus.palmprint.faa` exactly. Getting that
+file is still a manual step.
 
 **Checking the list.** PalmDB's `u_tax.tsv` labels each unique palmprint with
 its phylum through species. It is useful as a *check* on your list and not as a
-way to build one: a family label gives a pool roughly an order of magnitude
-larger than a tree-based list (1,021 palmprints labelled Coronaviridae against
-81 chosen from the tree), and for Serratus-derived palmprints the label is
-predicted from a 40%-identity consensus rather than taken from NCBI.
+way to build one, for two reasons seen on the coronavirus data. The labels are
+partial: for Serratus-derived palmprints they are predicted from a
+40%-identity consensus rather than taken from NCBI, and 11 of the 81
+tree-selected sOTUs have no family label at all. And the coverage is partial:
+only 148,008 of the 513,176 sOTU representatives (29%) appear in the 2021
+file, so a family filter cannot see sOTUs added since. Among the ones it can
+see, the Coronaviridae-labelled sOTUs are exactly the 70 inside the 81.
+
+Mind the units: `u_tax.tsv` labels *unique palmprints* (1,021 are labelled
+Coronaviridae), while the id list holds *sOTU representatives*. Only 70 of
+those 1,021 are sOTU representatives, and they are the same 70. Comparing 1,021
+with 81 compares different things.
 
 ```bash
 python scripts/check_sotus.py --ids serratus_81_summary_1.csv \

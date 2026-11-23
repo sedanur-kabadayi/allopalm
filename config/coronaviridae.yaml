@@ -14,9 +14,10 @@ taxon:
   name: Coronaviridae
 
   palmdb_filter:
-    # The 81 sOTU ids were taken from the Serratus tree at
-    # https://serratus.io/trees (9 of them are absent from label_sotu.tsv,
-    # which is why the run has 72).
+    # The 81 sOTU ids are every sequence in the Serratus Coronaviridae tree
+    # (https://serratus.io/trees, "download as MSA": 81 records, 251 alignment
+    # columns). 9 of them are absent from label_sotu.tsv, which is why the run
+    # has 72.
     sotu_ids_file: data/taxon/coronaviridae_sotu_ids.txt
     label_sotu_tsv: data/palmdb/label_sotu.tsv
     palmcore_fasta: data/palmdb/all_palmcore.faa

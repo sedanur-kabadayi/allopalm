@@ -16,9 +16,9 @@ Only ``conflict`` is a finding: PalmDB labels the id with a different taxon, so
 the id is mistyped or the list was built for another family. The exit status is
 1 when there is at least one conflict.
 
-This is a check, not a selector. A family label gives a pool roughly an order of
-magnitude larger than a phylogeny-based list, and for Serratus-derived
-palmprints the label is predicted from a 40%-identity consensus.
+This is a check, not a selector. The labels are partial -- for Serratus-derived
+palmprints they are predicted from a 40%-identity consensus -- and the file only
+covers the sOTUs that existed in its release.
 """
 
 from __future__ import annotations
