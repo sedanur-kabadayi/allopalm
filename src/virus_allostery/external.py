@@ -1,0 +1,200 @@
+"""The external-tool boundary.
+
+ColabFold, fpocket and P2Rank may not live on the machine running the driver.
+Each is configured with one of three modes:
+
+``run``
+    invoke it locally and keep the results under the step directory.
+
+``submit``
+    write the inputs and a job script, then stop cleanly.  The step records
+    ``status: stopped`` in the manifest, the driver exits 0 with instructions,
+    and ``--resume`` picks up here once results are in place.
+
+``import``
+    read results from a directory the user points at.
+
+This module owns the mode dispatch, the job script and the completeness check.
+It does not know how to invoke any particular tool -- each step passes its own
+``local_runner``, because fpocket's per-structure loop has nothing in common
+with a ColabFold batch.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, List, Optional, Sequence
+
+from .errors import PipelineError, PipelineStop
+from .util import ensure_dir, get_logger
+
+log = get_logger("external")
+
+
+@dataclass
+class ExternalRequest:
+    """Everything the boundary needs to obtain one tool's results."""
+
+    tool: str
+    step: int
+    step_dir: Path
+    #: directory this step has already filled with the tool's inputs
+    input_dir: Path
+    #: name of the directory results land in (under step_dir, in run/submit modes)
+    out_dirname: str
+    #: returns (ok, reason) -- is this results directory usable?
+    is_complete: Callable[[Path], "tuple[bool, str]"]
+    #: performs the local invocation; only called in run mode
+    local_runner: Optional[Callable[[Path, Path], None]] = None
+    #: shell body written into the job script for submit mode
+    job_script_body: str = ""
+    #: extra lines shown to the user when stopping
+    instructions: List[str] = field(default_factory=list)
+
+
+def _write_job_script(req: ExternalRequest, results_hint: Path) -> Path:
+    submit_dir = ensure_dir(req.step_dir / "submit")
+    script = submit_dir / f"run_{req.tool}.sh"
+    body = req.job_script_body.strip() or (
+        f"# No command template configured for {req.tool}.\n"
+        f"# Run {req.tool} over the inputs in: {req.input_dir}\n"
+    )
+    script.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n\n"
+        f"# {req.tool} job for step s{req.step:03d}\n"
+        f"# Inputs : {req.input_dir}\n"
+        f"# Results: {results_hint}\n\n"
+        f"{body}\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP)
+
+    readme = submit_dir / "README.txt"
+    readme.write_text(
+        f"{req.tool} runs outside this pipeline.\n\n"
+        f"1. Copy {req.input_dir} to the machine that has {req.tool}.\n"
+        f"2. Run {script.name} there (or the equivalent for your scheduler).\n"
+        f"3. Put the results in:\n       {results_hint}\n"
+        f"   or point external.{req.tool}.results_dir at wherever they landed\n"
+        f"   and set external.{req.tool}.mode to 'import'.\n"
+        f"4. Re-run the driver with --resume.\n"
+    )
+    return script
+
+
+def obtain_results(config, paths, req: ExternalRequest) -> Path:
+    """Return a directory holding this tool's results, or stop cleanly.
+
+    Raises ``PipelineStop`` in submit mode, and whenever import mode points at
+    a directory that is missing or incomplete.
+    """
+    mode = config.tool_mode(req.tool)
+    default_out = req.step_dir / req.out_dirname
+
+    if mode == "import":
+        configured = config.get(f"external.{req.tool}.results_dir", None)
+        if not configured:
+            raise PipelineError(
+                f"external.{req.tool}.mode is 'import' but no results_dir is set"
+            )
+        results_dir = paths.resolve(configured)
+        if not results_dir.exists():
+            raise PipelineStop(
+                f"s{req.step:03d}: {req.tool} results directory does not exist yet: "
+                f"{results_dir}",
+                step=req.step,
+                instructions=[
+                    f"Put {req.tool} results in {results_dir}, then re-run with --resume.",
+                    *req.instructions,
+                ],
+            )
+        ok, reason = req.is_complete(results_dir)
+        if not ok:
+            raise PipelineStop(
+                f"s{req.step:03d}: {req.tool} results at {results_dir} are not usable: {reason}",
+                step=req.step,
+                instructions=[
+                    f"Complete the {req.tool} run, then re-run with --resume.",
+                    *req.instructions,
+                ],
+            )
+        log.info("s%03d: imported %s results from %s", req.step, req.tool, results_dir)
+        return results_dir
+
+    if mode == "run":
+        ok, _ = req.is_complete(default_out)
+        if ok:
+            log.info("s%03d: %s results already present at %s", req.step, req.tool, default_out)
+            return default_out
+        if req.local_runner is None:
+            raise PipelineError(
+                f"external.{req.tool}.mode is 'run' but this step has no local runner"
+            )
+        ensure_dir(default_out)
+        log.info("s%03d: running %s locally -> %s", req.step, req.tool, default_out)
+        req.local_runner(req.input_dir, default_out)
+        ok, reason = req.is_complete(default_out)
+        if not ok:
+            raise PipelineError(
+                f"s{req.step:03d}: {req.tool} finished but its output is not usable: {reason}"
+            )
+        return default_out
+
+    if mode == "submit":
+        ok, _ = req.is_complete(default_out)
+        if ok:
+            log.info("s%03d: %s results found at %s; continuing", req.step, req.tool, default_out)
+            return default_out
+        script = _write_job_script(req, default_out)
+        raise PipelineStop(
+            f"s{req.step:03d}: {req.tool} runs elsewhere. Inputs are ready; "
+            f"stopping here as configured (external.{req.tool}.mode: submit).",
+            step=req.step,
+            outputs=[str(req.input_dir), str(script)],
+            instructions=[
+                f"Run: {script}",
+                f"Put the results in {default_out}",
+                "Then: python run_pipeline.py --config <config> --resume",
+                *req.instructions,
+            ],
+        )
+
+    raise PipelineError(f"unknown mode {mode!r} for external.{req.tool}")
+
+
+# --------------------------------------------------------------------------
+# small completeness predicates steps can reuse
+# --------------------------------------------------------------------------
+
+
+def has_files(pattern: str, minimum: int = 1) -> Callable[[Path], "tuple[bool, str]"]:
+    """Completeness check: at least ``minimum`` files match ``pattern``."""
+
+    def check(directory: Path) -> "tuple[bool, str]":
+        if not directory.exists():
+            return False, f"{directory} does not exist"
+        found = list(directory.rglob(pattern))
+        if len(found) < minimum:
+            return False, (f"found {len(found)} file(s) matching {pattern!r}, "
+                           f"need at least {minimum}")
+        return True, ""
+
+    return check
+
+
+def has_dirs(suffix: str, minimum: int = 1) -> Callable[[Path], "tuple[bool, str]"]:
+    """Completeness check: at least ``minimum`` sub-directories end with ``suffix``."""
+
+    def check(directory: Path) -> "tuple[bool, str]":
+        if not directory.exists():
+            return False, f"{directory} does not exist"
+        found = [p for p in directory.iterdir() if p.is_dir() and p.name.endswith(suffix)]
+        if len(found) < minimum:
+            return False, (f"found {len(found)} director(ies) ending in {suffix!r}, "
+                           f"need at least {minimum}")
+        return True, ""
+
+    return check

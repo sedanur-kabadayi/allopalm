@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "virus-allostery"
+version = "0.2.0"
+description = "Conserved, druggable, allosterically-coupled pocket discovery on viral RNA-dependent RNA polymerases"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "PyYAML>=6.0",
+    "numpy>=1.22",
+    "biopython>=1.80",
+]
+
+[project.optional-dependencies]
+# Coloured spreadsheet of the palmcore->RdRp mapping is a human-facing extra.
+# The pipeline itself reads the CSV written alongside it.
+xlsx = ["openpyxl>=3.1"]
+dev = ["pytest>=7"]
+
+[project.scripts]
+virus-allostery = "virus_allostery.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,147 @@
+"""s001 - Palmcore sequences from PalmDB, filtered to the target taxon.
+
+Ported from ``001. Palmcore``.  Same selection rule: one representative SRA run
+per sOTU, the first one seen in ``label_sotu.tsv``; sequences are renamed to
+their sOTU id.  The ``seqkit grep`` + inline-python pipeline is done in Python
+here, which removes a dependency and makes the "which SRA won" decision
+explicit and recorded.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Dict, List
+
+from .errors import PipelineError, ValidationError
+from .stepbase import StepPlan, StepResult, main_for
+from .steps import step_by_number
+from .util import (FastaRecord, get_logger, read_fasta, write_fasta, write_table)
+
+SPEC = step_by_number(1)
+log = get_logger(SPEC.module)
+
+OUT_FASTA = "palmcore.faa"
+OUT_MAP = "sotu_representatives.tsv"
+
+
+def _inputs(config, paths) -> Dict[str, Path]:
+    return {
+        "sotu_ids": paths.resolve(config.require("taxon.palmdb_filter.sotu_ids_file")),
+        "label_sotu": paths.resolve(config.require("taxon.palmdb_filter.label_sotu_tsv")),
+        "palmcore": paths.resolve(config.require("taxon.palmdb_filter.palmcore_fasta")),
+    }
+
+
+def plan(config, paths) -> StepPlan:
+    step_dir = paths.step_dir(SPEC.number, create=False)
+    inputs = _inputs(config, paths)
+    return StepPlan(
+        inputs=list(inputs.values()),
+        outputs=[step_dir / OUT_FASTA, step_dir / OUT_MAP],
+        parameters={
+            "taxon": config.get("taxon.name"),
+            "sotu_ids_file": paths.rel(inputs["sotu_ids"]),
+            "representative_rule": "first occurrence in label_sotu.tsv",
+        },
+    )
+
+
+def run(config, paths) -> StepResult:
+    step_dir = paths.step_dir(SPEC.number)
+    inputs = _inputs(config, paths)
+
+    for name, path in inputs.items():
+        if not path.exists():
+            raise PipelineError(
+                f"s001 input missing ({name}): {path}\n"
+                "  PalmDB inputs are fetched once; see README section "
+                "'Preparing inputs'."
+            )
+
+    target_sotus = {
+        line.strip() for line in inputs["sotu_ids"].read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    }
+    if not target_sotus:
+        raise ValidationError(f"{inputs['sotu_ids']} lists no sOTU ids")
+    log.info("target sOTUs: %d", len(target_sotus))
+
+    # one representative SRA run per sOTU, first occurrence wins
+    sotu_to_sra: Dict[str, str] = {}
+    with open(inputs["label_sotu"]) as fh:
+        for line in fh:
+            parts = line.split()
+            if len(parts) != 2:
+                continue
+            sra_id, sotu_id = parts
+            if sotu_id in target_sotus and sotu_id not in sotu_to_sra:
+                sotu_to_sra[sotu_id] = sra_id
+
+    missing = sorted(target_sotus - set(sotu_to_sra))
+    if missing:
+        log.warning("%d of %d target sOTUs are absent from %s (e.g. %s)",
+                    len(missing), len(target_sotus), inputs["label_sotu"].name,
+                    ", ".join(missing[:6]))
+    if not sotu_to_sra:
+        raise ValidationError(
+            f"none of the {len(target_sotus)} target sOTUs appear in "
+            f"{inputs['label_sotu']}; the taxon filter and the PalmDB release "
+            "do not match"
+        )
+
+    sra_to_sotu = {sra: sotu for sotu, sra in sotu_to_sra.items()}
+
+    records = read_fasta(inputs["palmcore"])
+    log.info("read %d palmcore sequences from %s", len(records), inputs["palmcore"].name)
+
+    selected: List[FastaRecord] = []
+    seen_sotu = set()
+    for record in records:
+        sotu = sra_to_sotu.get(record.id)
+        if sotu is None or sotu in seen_sotu:
+            continue
+        seen_sotu.add(sotu)
+        selected.append(FastaRecord(id=sotu, description="", seq=record.seq))
+
+    if not selected:
+        raise ValidationError(
+            f"no palmcore sequence matched any of the {len(sra_to_sotu)} "
+            "representative SRA ids; check that palmcore_fasta is the release "
+            "label_sotu.tsv was built from"
+        )
+
+    not_in_fasta = sorted(set(sotu_to_sra) - seen_sotu)
+    if not_in_fasta:
+        log.warning("%d sOTU representative(s) had no sequence in the palmcore FASTA: %s",
+                    len(not_in_fasta), ", ".join(not_in_fasta[:6]))
+
+    selected.sort(key=lambda r: r.id)
+
+    fasta_path = write_fasta(step_dir / OUT_FASTA, selected)
+    map_path = write_table(
+        step_dir / OUT_MAP,
+        [{"sotu_id": r.id, "sra_id": sotu_to_sra[r.id], "length": len(r.seq)}
+         for r in selected],
+        fieldnames=["sotu_id", "sra_id", "length"],
+    )
+
+    log.info("selected %d palmcore sequences", len(selected))
+
+    return StepResult(
+        inputs=list(inputs.values()),
+        outputs=[fasta_path, map_path],
+        parameters={"taxon": config.get("taxon.name")},
+        counts={
+            "target_sotus": len(target_sotus),
+            "sotus_with_representative": len(sotu_to_sra),
+            "sotus_missing_from_label_map": len(missing),
+            "palmcore_sequences_written": len(selected),
+        },
+        message=(f"{len(selected)} palmcore sequences for {config.get('taxon.name')}"),
+    )
+
+
+main = main_for(SPEC, run)
+
+if __name__ == "__main__":  # pragma: no cover
+    main()

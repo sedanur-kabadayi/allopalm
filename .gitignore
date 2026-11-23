@@ -1,0 +1,15 @@
+# pipeline output and local inputs (root only -- tests/data is committed)
+/results/
+/data/
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# os
+.DS_Store

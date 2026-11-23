@@ -1,0 +1,385 @@
+"""s006 - Partner subunit retrieval, one search per configured partner.
+
+Replaces ``006. Retrieving nsp7 and nsp8 sequences by alignment``, which was
+coronavirus-shaped in three ways: it knew the partners were called nsp7 and
+nsp8, it knew there were exactly two of them, and it assumed both were cleaved
+from the polyprotein the polymerase came from.
+
+Here the partners come from ``complex.partners`` and the pairing rule from
+``complex.layout``:
+
+``same_polyprotein``
+    partners are cleaved from the same translated record as the polymerase
+    (*Coronaviridae*).  Each partner's query sequences are searched against the
+    selected source records; the aligned span of the *target* is the partner's
+    region, and pairing back to the core is by accession.
+
+``segmented``
+    partners sit on different accessions from the catalytic subunit
+    (*Orthomyxoviridae*: PA and PB2 are separate segments from PB1).  Each
+    partner is searched against the same database as the core, and hits are
+    paired back by organism, strain and taxid.
+
+The old code took the aligned region as ``aligned[0][0][0]`` to
+``aligned[0][-1][-1]``, which spans from the first aligned block to the last
+*including the gaps between them*.  For a short subunit against a long
+polyprotein that silently returns extra polyprotein.  Here the span is the
+target start/end of a single local alignment, and anything outside the
+partner's configured ``length_range`` is rejected with a reason rather than
+carried forward.
+
+Skipped entirely when ``complex.partners`` is empty.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence
+
+from .errors import PipelineError, ValidationError
+from .search_engine import HIT_COLUMNS, Hit, SearchSpec, hits_from_tsv, run_search
+from .selection import pick_representative
+from .stepbase import StepPlan, StepResult, main_for
+from .steps import step_by_number
+from .util import (FastaRecord, ensure_dir, get_logger, read_fasta, read_table,
+                   write_fasta, write_table)
+
+SPEC = step_by_number(6)
+log = get_logger(SPEC.module)
+
+IN_SELECTED = "s005_hits_selected.tsv"
+IN_SOURCES = "selected_sources.faa"
+OUT_TABLE = "partner_sequences.tsv"
+OUT_FASTA = "partners.faa"
+
+TABLE_FIELDS = [
+    "core_id", "partner", "copies", "source_accession", "organism",
+    "start", "end", "length", "pident", "evalue", "bits", "sequence",
+]
+
+STRAIN_RE = re.compile(r"[/(]\s*([A-Za-z0-9_.\- ]{2,})\s*[)/]?")
+
+
+def _partner_spec(config, paths, partner: Dict) -> SearchSpec:
+    """A partner may override the global search settings."""
+    base = SearchSpec.from_config(config, paths)
+    overrides = partner.get("search", {}) or {}
+    return SearchSpec(
+        engine=str(partner.get("retrieval", overrides.get("engine", base.engine))),
+        database=base.database,
+        sensitivity=float(overrides.get("sensitivity", base.sensitivity)),
+        max_seqs=int(overrides.get("max_seqs", base.max_seqs)),
+        evalue=float(overrides.get("evalue", base.evalue)),
+        threads=overrides.get("threads", base.threads),
+    )
+
+
+def plan(config, paths) -> StepPlan:
+    step_dir = paths.step_dir(SPEC.number, create=False)
+    partners = config.partners
+    inputs: List[Path] = [
+        paths.step_dir(5, create=False) / IN_SELECTED,
+        paths.step_dir(5, create=False) / IN_SOURCES,
+    ]
+    for partner in partners:
+        if partner.get("query_fasta"):
+            inputs.append(paths.resolve(partner["query_fasta"]))
+    return StepPlan(
+        inputs=inputs,
+        outputs=[step_dir / OUT_TABLE, step_dir / OUT_FASTA],
+        parameters={
+            "layout": config.get("complex.layout"),
+            "partners": [{k: v for k, v in p.items() if k != "notes"} for p in partners],
+        },
+        tools=["mmseqs"],
+    )
+
+
+def normalise_organism(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").strip().lower())
+
+
+def strain_token(organism: str) -> Optional[str]:
+    """Best-effort strain token from an organism string.
+
+    ``Influenza A virus (A/Puerto Rico/8/1934(H1N1))`` -> ``a/puerto rico/8/1934``
+    Pairing never relies on this alone; it is one of the keys in ``pair_by``.
+    """
+    if not organism:
+        return None
+    inner = organism
+    if "(" in organism and ")" in organism:
+        inner = organism[organism.find("(") + 1: organism.rfind(")")]
+    inner = re.sub(r"\(.*?\)", "", inner).strip()
+    return normalise_organism(inner) or None
+
+
+def pairing_keys(organism: str, taxid: Optional[str], fields: Sequence[str]) -> List[str]:
+    """Candidate keys for matching a partner hit to a core, most specific first."""
+    keys: List[str] = []
+    for field in fields:
+        if field == "taxid" and taxid:
+            keys.append(f"taxid:{taxid}")
+        elif field == "organism" and organism:
+            keys.append(f"organism:{normalise_organism(organism)}")
+        elif field == "strain":
+            token = strain_token(organism)
+            if token:
+                keys.append(f"strain:{token}")
+    return keys
+
+
+def run(config, paths) -> StepResult:
+    partners = config.partners
+    if not partners:
+        # The driver skips this step; running it standalone should say so rather
+        # than write an empty table that s007 would misread.
+        raise PipelineError(
+            "complex.partners is empty: this family's polymerase is modelled as a "
+            "monomer and step 006 does not apply."
+        )
+
+    step_dir = paths.step_dir(SPEC.number)
+    selected_path = paths.step_dir(5, create=False) / IN_SELECTED
+    sources_path = paths.step_dir(5, create=False) / IN_SOURCES
+    for path in (selected_path, sources_path):
+        if not path.exists():
+            raise PipelineError(f"s006 needs s005 output: {path}")
+
+    layout = config.get("complex.layout", "same_polyprotein")
+    selected = read_table(selected_path)
+    if not selected:
+        raise ValidationError(f"{selected_path} is empty; s005 selected nothing")
+
+    source_seqs = {r.id: r.seq for r in read_fasta(sources_path)}
+
+    # core polymerase accession -> its selected source record
+    core_of_source: Dict[str, str] = {}
+    core_rows: Dict[str, Dict] = {}
+    for row in selected:
+        core_rows[row["query"]] = row
+        core_of_source[row["target"]] = row["query"]
+
+    rows: List[Dict] = []
+    fasta_records: List[FastaRecord] = []
+    counts: Dict[str, int] = {}
+    unpaired_total = 0
+
+    for partner in partners:
+        name = partner["name"]
+        copies = int(partner.get("copies", 1))
+        query_fasta = paths.resolve(partner["query_fasta"])
+        if not query_fasta.exists():
+            raise PipelineError(
+                f"query FASTA for partner {name!r} not found: {query_fasta}"
+            )
+
+        spec = _partner_spec(config, paths, partner)
+        work = ensure_dir(step_dir / name)
+
+        if layout == "same_polyprotein":
+            target = sources_path
+        else:
+            target = spec.database
+            if target is None:
+                raise PipelineError(
+                    f"complex.layout is 'segmented' so partner {name!r} is searched "
+                    "against search.database, which is not set"
+                )
+
+        hits_tsv = run_search(query_fasta, target, work / "hits.tsv",
+                              spec=spec, workdir=work, columns=HIT_COLUMNS)
+        hits = hits_from_tsv(hits_tsv)
+        log.info("partner %s: %d hits", name, len(hits))
+
+        if layout == "same_polyprotein":
+            paired, unpaired = _pair_same_polyprotein(
+                hits, core_of_source, source_seqs, partner, name
+            )
+        else:
+            paired, unpaired = _pair_segmented(hits, core_rows, partner, name)
+
+        unpaired_total += len(unpaired)
+        for reason in unpaired[:5]:
+            log.warning("partner %s: %s", name, reason)
+        if len(unpaired) > 5:
+            log.warning("partner %s: %d further pairing problems", name,
+                        len(unpaired) - 5)
+
+        counts[f"{name}_cores_with_sequence"] = len(paired)
+        for core_id, record in sorted(paired.items()):
+            rows.append({
+                "core_id": core_id,
+                "partner": name,
+                "copies": copies,
+                "source_accession": record["source"],
+                "organism": record["organism"],
+                "start": record["start"],
+                "end": record["end"],
+                "length": len(record["sequence"]),
+                "pident": record["pident"],
+                "evalue": record["evalue"],
+                "bits": record["bits"],
+                "sequence": record["sequence"],
+            })
+            fasta_records.append(FastaRecord(
+                id=f"{core_id}|{name}", description=record["source"],
+                seq=record["sequence"],
+            ))
+
+    if not rows:
+        raise ValidationError(
+            "no partner sequences were recovered for any core. Check each "
+            "partner's query_fasta and length_range, and that complex.layout "
+            f"({layout}) is right for this family."
+        )
+
+    # a core is only usable downstream if every partner was found for it
+    per_core: Dict[str, set] = defaultdict(set)
+    for row in rows:
+        per_core[row["core_id"]].add(row["partner"])
+    wanted = {p["name"] for p in partners}
+    complete = sorted(c for c, found in per_core.items() if found == wanted)
+    incomplete = sorted(c for c, found in per_core.items() if found != wanted)
+    missing_entirely = sorted(set(core_rows) - set(per_core))
+
+    if incomplete:
+        log.warning("%d core(s) are missing at least one partner: %s",
+                    len(incomplete), ", ".join(incomplete[:6]))
+    if missing_entirely:
+        log.warning("%d core(s) got no partner at all: %s",
+                    len(missing_entirely), ", ".join(missing_entirely[:6]))
+    if not complete:
+        raise ValidationError(
+            f"no core has a complete partner set {sorted(wanted)}; "
+            "s007 would have nothing to assemble"
+        )
+
+    table_path = write_table(step_dir / OUT_TABLE, rows, fieldnames=TABLE_FIELDS)
+    fasta_path = write_fasta(step_dir / OUT_FASTA, fasta_records)
+
+    log.info("%d/%d cores have the complete partner set %s",
+             len(complete), len(core_rows), sorted(wanted))
+
+    return StepResult(
+        inputs=[selected_path, sources_path],
+        outputs=[table_path, fasta_path],
+        parameters={"layout": layout,
+                    "partners": [p["name"] for p in partners]},
+        counts={
+            "cores": len(core_rows),
+            "cores_complete": len(complete),
+            "cores_incomplete": len(incomplete) + len(missing_entirely),
+            "partner_sequences": len(rows),
+            "pairing_problems": unpaired_total,
+            **counts,
+        },
+        message=f"{len(complete)}/{len(core_rows)} cores with complete partner set",
+    )
+
+
+def _length_ok(partner: Dict, length: int) -> bool:
+    length_range = partner.get("length_range")
+    if not length_range:
+        return True
+    lo, hi = length_range
+    return lo <= length <= hi
+
+
+def _annotation_ok(partner: Dict, hit: Hit) -> bool:
+    keywords = partner.get("require_annotation_any") or []
+    if not keywords:
+        return True
+    text = f"{hit.annotation} {hit.theader}".lower()
+    return any(str(k).lower() in text for k in keywords)
+
+
+def _pair_same_polyprotein(hits: Sequence[Hit], core_of_source: Dict[str, str],
+                           source_seqs: Dict[str, str], partner: Dict,
+                           name: str):
+    """Partner region = the aligned span of the target (the source record)."""
+    by_core: Dict[str, List[Hit]] = defaultdict(list)
+    problems: List[str] = []
+
+    for hit in hits:
+        core_id = core_of_source.get(hit.target)
+        if core_id is None:
+            continue
+        by_core[core_id].append(hit)
+
+    paired: Dict[str, Dict] = {}
+    for core_id, group in by_core.items():
+        ranked = sorted(group, key=lambda h: (-h.bits, h.evalue, h.target))
+        chosen = None
+        for hit in ranked:
+            sequence = source_seqs.get(hit.target, "")
+            if not sequence:
+                continue
+            start, end = min(hit.tstart, hit.tend), max(hit.tstart, hit.tend)
+            region = sequence[start - 1: end]
+            if not _length_ok(partner, len(region)):
+                problems.append(
+                    f"{core_id}: best {name} span {len(region)} aa is outside "
+                    f"length_range {partner.get('length_range')}; trying next hit"
+                )
+                continue
+            chosen = {
+                "source": hit.target, "organism": hit.organism or "",
+                "start": start, "end": end, "sequence": region,
+                "pident": hit.pident, "evalue": hit.evalue, "bits": hit.bits,
+            }
+            break
+        if chosen is None:
+            problems.append(f"{core_id}: no acceptable {name} region found")
+        else:
+            paired[core_id] = chosen
+    return paired, problems
+
+
+def _pair_segmented(hits: Sequence[Hit], core_rows: Dict[str, Dict],
+                    partner: Dict, name: str):
+    """Partners live on their own accessions; pair by organism/strain/taxid."""
+    fields = partner.get("pair_by", ["organism", "strain", "taxid"])
+
+    index: Dict[str, List[Hit]] = defaultdict(list)
+    for hit in hits:
+        if not _annotation_ok(partner, hit):
+            continue
+        if not _length_ok(partner, hit.tlen):
+            continue
+        for key in pairing_keys(hit.organism or "", hit.taxid, fields):
+            index[key].append(hit)
+
+    paired: Dict[str, Dict] = {}
+    problems: List[str] = []
+    for core_id, row in core_rows.items():
+        keys = pairing_keys(row.get("organism", ""), row.get("taxid") or None, fields)
+        candidates: List[Hit] = []
+        matched_key = None
+        for key in keys:
+            if index.get(key):
+                candidates = index[key]
+                matched_key = key
+                break
+        if not candidates:
+            problems.append(
+                f"{core_id}: no {name} hit pairs with "
+                f"{row.get('organism') or 'unknown organism'} using {list(fields)}"
+            )
+            continue
+        best = pick_representative(candidates, partner.get("keep", "best_evalue"))
+        paired[core_id] = {
+            "source": best.target, "organism": best.organism or "",
+            "start": 1, "end": best.tlen, "sequence": best.tseq,
+            "pident": best.pident, "evalue": best.evalue, "bits": best.bits,
+        }
+        log.debug("partner %s paired to %s via %s", name, core_id, matched_key)
+    return paired, problems
+
+
+main = main_for(SPEC, run)
+
+if __name__ == "__main__":  # pragma: no cover
+    main()
