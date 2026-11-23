@@ -374,6 +374,27 @@ alignment at all:
   built no tree. This is an upstream data limit, not a config problem, and the
   preset is marked unsupported.
 
+### Partner query FASTAs
+
+Step 006 searches each partner subunit with its own query sequences, so every
+entry in `complex.partners` needs a `query_fasta`. Build them from NCBI:
+
+```bash
+python scripts/fetch_partner_queries.py --config config/coronaviridae.yaml --dry-run
+python scripts/fetch_partner_queries.py --config config/coronaviridae.yaml \
+    --email you@example.org
+```
+
+The protein names come from each partner's `require_annotation_any` and are
+OR-ed, because the same subunit is spelled differently by different submitters
+(influenza `PA` is `P3` in types C and D). A `.provenance.json` is written
+beside each FASTA with the exact Entrez query. A config with `partners: []`
+has nothing to do and the script says so.
+
+Those keywords and length ranges are preset values and are **not verified**.
+If a length range matches nothing, the script aborts rather than leaving an
+empty query set for step 006 to search with.
+
 ### Which fields change, by hand
 
 
@@ -489,6 +510,7 @@ suite runs in well under a second on a ten-sequence fixture set.
 | `test_msa_gaps.py` | gaps as missing data, coverage denominators, no pseudocount |
 | `test_frustration.py` | class-mapping verification, sequence validation, the identity split |
 | `test_config.py` | defaults, validation, step skipping |
+| `test_ncbi_queries.py` | Entrez query building, length filtering, the partner fetcher |
 | `test_family_presets.py` | the preset table, Serratus reader, layout vocabulary, scaffolder |
 | `test_palmdb_taxonomy.py` | the PalmDB cross-check: four buckets, step 001 integration, the script |
 | `test_driver_resume.py` | `--resume`, `--force`, cache invalidation and its cascade |
