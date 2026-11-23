@@ -384,6 +384,7 @@ suite runs in well under a second on a ten-sequence fixture set.
 | `test_msa_gaps.py` | gaps as missing data, coverage denominators, no pseudocount |
 | `test_frustration.py` | class-mapping verification, sequence validation, the identity split |
 | `test_config.py` | defaults, validation, step skipping |
+| `test_driver_resume.py` | `--resume`, `--force`, cache invalidation and its cascade |
 | `test_regression_mini.py` | steps 010→013 end to end on the fixtures |
 | `test_regression_coronavirus.py` | the real seven regions — **skipped until the fixture exists** |
 

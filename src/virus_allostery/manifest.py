@@ -157,11 +157,35 @@ class Manifest:
         return "outputs missing"
 
 
+def inputs_digest(input_paths, project_root: Optional[Path] = None) -> str:
+    """The cache key for a step's inputs.
+
+    Order-independent and keyed on (path relative to the project root, content
+    hash), so the digest is the same whether it is computed from a step's
+    declared inputs before it runs or from the inputs it reports afterwards.
+    Computing it two slightly different ways is how a resume quietly stops
+    working, so both callers go through this function.
+    """
+    described = [describe_file(p, project_root) for p in input_paths]
+    pairs = sorted(([d["path"] or "", d["sha256"]] for d in described),
+                   key=lambda pair: pair[0])
+    return stable_hash(pairs)
+
+
 def build_record(spec, *, status: str, started_at: str, inputs, outputs,
                  parameters: Dict, tool_versions: Dict, counts: Dict,
                  project_root: Optional[Path] = None,
-                 message: Optional[str] = None) -> StepRecord:
-    """Assemble a StepRecord, describing every input and output file."""
+                 message: Optional[str] = None,
+                 params_hash: Optional[str] = None,
+                 inputs_hash: Optional[str] = None) -> StepRecord:
+    """Assemble a StepRecord, describing every input and output file.
+
+    ``params_hash`` and ``inputs_hash`` are passed in by the driver, computed
+    from the step's *plan* -- which is also what the next run compares against.
+    They are not derived from ``parameters`` here, because a step may report
+    parameters it only learned while running (a resolved reference accession, a
+    database build date) and those must not change the cache key.
+    """
     described_in = [describe_file(p, project_root) for p in inputs]
     described_out = [describe_file(p, project_root) for p in outputs]
     return StepRecord(
@@ -170,8 +194,9 @@ def build_record(spec, *, status: str, started_at: str, inputs, outputs,
         status=status,
         started_at=started_at,
         finished_at=_now(),
-        params_hash=stable_hash(parameters),
-        inputs_hash=stable_hash([[d["path"], d["sha256"]] for d in described_in]),
+        params_hash=params_hash if params_hash is not None else stable_hash(parameters),
+        inputs_hash=(inputs_hash if inputs_hash is not None
+                     else inputs_digest(inputs, project_root)),
         inputs=described_in,
         outputs=described_out,
         parameters=parameters,

@@ -22,7 +22,7 @@ from typing import Dict, List, Optional, Sequence
 
 from .config import load_config
 from .errors import ConfigError, PipelineError, PipelineStop
-from .manifest import Manifest, StepRecord, build_record
+from .manifest import Manifest, StepRecord, build_record, inputs_digest
 from .stepbase import StepPlan, as_result, collect_tool_versions, paths_for
 from .steps import FIRST_STEP, LAST_STEP, STEPS, StepSpec, should_skip, step_by_number
 from .util import configure_logging, get_logger, stable_hash
@@ -157,9 +157,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
         module = _load_step_module(spec)
         plan = _plan_for(module, spec, config, paths)
         params_hash = plan.params_hash()
-        inputs_hash = stable_hash(
-            [[paths.rel(p), _digest(p)] for p in sorted(map(str, plan.inputs))]
-        )
+        inputs_hash = inputs_digest(plan.inputs, paths.project_root)
 
         is_forced = spec.number in forced
         if args.resume and not is_forced and manifest.is_fresh(
@@ -187,6 +185,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 inputs=plan.inputs, outputs=[p for p in plan.outputs if Path(p).exists()],
                 parameters=plan.parameters, tool_versions=collect_tool_versions(plan),
                 counts={}, project_root=paths.project_root, message=stop.message,
+                params_hash=params_hash, inputs_hash=inputs_hash,
             ))
             print()
             print("=" * 72)
@@ -199,6 +198,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 inputs=plan.inputs, outputs=[], parameters=plan.parameters,
                 tool_versions=collect_tool_versions(plan), counts={},
                 project_root=paths.project_root, message=str(err),
+                params_hash=params_hash, inputs_hash=inputs_hash,
             ))
             log.error("%s failed: %s", spec.label, err)
             return EXIT_FAILED
@@ -214,17 +214,13 @@ def run_pipeline(args: argparse.Namespace) -> int:
             parameters=parameters, tool_versions=versions,
             counts=result.counts, project_root=paths.project_root,
             message=result.message,
+            params_hash=params_hash, inputs_hash=inputs_hash,
         ))
         for key, value in (result.counts or {}).items():
             log.info("        %s: %s", key, value)
 
     log.info("done. manifest: %s", paths.manifest_path)
     return EXIT_OK
-
-
-def _digest(path) -> Optional[str]:
-    from .util import describe_file
-    return describe_file(path)["sha256"]
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

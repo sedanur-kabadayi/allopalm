@@ -27,7 +27,12 @@ LOG_FORMAT = "%(levelname)-7s %(name)s | %(message)s"
 def configure_logging(level: int = logging.INFO, logfile: Optional[Path] = None) -> None:
     root = logging.getLogger("virus_allostery")
     root.setLevel(level)
-    root.handlers.clear()
+    for handler in list(root.handlers):
+        root.removeHandler(handler)
+        try:
+            handler.close()
+        except Exception:  # pragma: no cover - never fail on teardown
+            pass
     stream = logging.StreamHandler(sys.stdout)
     stream.setFormatter(logging.Formatter(LOG_FORMAT))
     root.addHandler(stream)
