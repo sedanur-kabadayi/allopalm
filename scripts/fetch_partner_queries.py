@@ -37,7 +37,7 @@ if SRC.is_dir() and str(SRC) not in sys.path:
 from virus_allostery.config import load_config                      # noqa: E402
 from virus_allostery.errors import PipelineError, ValidationError   # noqa: E402
 from virus_allostery.ncbi import (build_query, fetch_protein_fasta,  # noqa: E402
-                                  filter_by_length)
+                                  filter_by_length, resolve_email)
 from virus_allostery.stepbase import paths_for                      # noqa: E402
 from virus_allostery.util import configure_logging, get_logger      # noqa: E402
 
@@ -80,9 +80,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                   file=sys.stderr)
             return 1
 
+    if not args.dry_run:
+        args.email = resolve_email(args.email)
     if not args.email and not args.dry_run:
         parser.error("NCBI asks automated clients to identify themselves. "
-                     "Pass --email or set NCBI_EMAIL.")
+                     "Pass --email, set NCBI_EMAIL, or run in a terminal to be asked.")
 
     planned = []
     for partner in partners:

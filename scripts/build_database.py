@@ -10,8 +10,9 @@ The build date and the source accession count are written to
 ``<database>.provenance.json`` and copied into the run manifest by step 004.
 A search is only reproducible if the thing being searched is pinned.
 
-NCBI asks automated clients to identify themselves.  Pass ``--email`` or set
-``NCBI_EMAIL``; nothing is read from your environment otherwise.
+NCBI asks automated clients to identify themselves.  Pass ``--email``, set
+``NCBI_EMAIL``, or run in a terminal and you will be asked (the answer is used
+for that run only and is never saved).  Nothing else is read from your environment.
 
     --fasta-only   download the sequences, skip the MMseqs2 index
     --force        re-download even if the FASTA is already there
@@ -35,7 +36,7 @@ if SRC.is_dir() and str(SRC) not in sys.path:
 
 from virus_allostery.config import load_config                      # noqa: E402
 from virus_allostery.errors import PipelineError                    # noqa: E402
-from virus_allostery.ncbi import fetch_protein_records              # noqa: E402
+from virus_allostery.ncbi import fetch_protein_records, resolve_email  # noqa: E402
 from virus_allostery.reference_build import (AUDIT_FIELDS,          # noqa: E402
                                              ExtractionSettings,
                                              merge_reference, process_genpept)
@@ -216,10 +217,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("--dry-run: nothing fetched.")
         return 0
 
+    args.email = resolve_email(args.email)
     if not args.email:
         parser.error(
             "NCBI asks automated clients to identify themselves. "
-            "Pass --email or set NCBI_EMAIL."
+            "Pass --email, set NCBI_EMAIL, or run in a terminal to be asked."
         )
 
     records = []

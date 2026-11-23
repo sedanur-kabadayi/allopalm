@@ -36,7 +36,7 @@ if SRC.is_dir() and str(SRC) not in sys.path:
 from virus_allostery.config import load_config                      # noqa: E402
 from virus_allostery.errors import ConfigError, PipelineError        # noqa: E402
 from virus_allostery.genpept import parse_genpept                    # noqa: E402
-from virus_allostery.ncbi import sample_protein_records              # noqa: E402
+from virus_allostery.ncbi import resolve_email, sample_protein_records  # noqa: E402
 from virus_allostery.reference_build import (ExtractionSettings,     # noqa: E402
                                              coverage_report)
 from virus_allostery.util import configure_logging                   # noqa: E402
@@ -103,9 +103,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.dry_run:
         print("--dry-run: nothing fetched.")
         return 0
+    args.email = resolve_email(args.email)
     if not args.email:
         parser.error("NCBI asks automated clients to identify themselves. "
-                     "Pass --email or set NCBI_EMAIL.")
+                     "Pass --email, set NCBI_EMAIL, or run in a terminal to be asked.")
 
     text, total = sample_protein_records(
         settings.query, args.email, rettype="gp", per_slice=args.per_slice,

@@ -243,8 +243,10 @@ writes `<database>.provenance.json` with the build date, the Entrez query and
 the source accession count. Step 004 copies that into the manifest: a search is
 only reproducible if the thing being searched is pinned.
 
-NCBI asks automated clients to identify themselves. Pass `--email` or set
-`NCBI_EMAIL`; nothing is read from your environment otherwise.
+NCBI asks automated clients to identify themselves. Pass `--email`, set
+`NCBI_EMAIL`, or run in a terminal and you will be asked. The answer is used for
+that run only and is never written to the config, the manifest or any file. With
+no terminal (cron, CI) and no address, the script stops rather than guessing.
 
 **Partner queries** (step 006) — a FASTA of known sequences for each partner,
 one file per `complex.partners[].query_fasta`.

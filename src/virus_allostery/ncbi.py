@@ -11,6 +11,8 @@ pipeline's to volunteer.
 
 from __future__ import annotations
 
+import re
+import sys
 import time
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -22,6 +24,40 @@ log = get_logger("ncbi")
 
 BATCH = 200
 RETRIES = 3
+
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def resolve_email(given: Optional[str] = None, *, attempts: int = 3) -> Optional[str]:
+    """The contact address to hand NCBI: the one given, else ask.
+
+    Order: ``--email`` / ``NCBI_EMAIL`` (already folded into ``given`` by the
+    caller), then an interactive prompt when stdin is a terminal. Returns
+    ``None`` when there is no address and nobody to ask (a cron job, CI), so
+    the caller can refuse with the usual message instead of hanging.
+
+    The answer is used for this run only. It is never written to the config,
+    the manifest or any file: it is the user's address, and the config and
+    results are meant to be shared.
+    """
+    if given:
+        return given
+    if not (sys.stdin and sys.stdin.isatty()):
+        return None
+    print("\nNCBI asks automated clients for a contact address, so they can "
+          "reach you if a script misbehaves.\nIt is sent to NCBI only, and "
+          "is not saved anywhere by this pipeline.", file=sys.stderr)
+    for _ in range(attempts):
+        try:
+            answer = input("NCBI contact email: ").strip()
+        except EOFError:
+            return None
+        if _EMAIL_RE.match(answer):
+            return answer
+        print("  that does not look like an email address; try again.",
+              file=sys.stderr)
+    return None
 
 
 def build_query(taxon: str, protein_names: List[str],

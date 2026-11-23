@@ -172,5 +172,36 @@ class TestPartnerFetcher(unittest.TestCase):
                 os.environ["NCBI_EMAIL"] = saved
 
 
+class ResolveEmailTests(unittest.TestCase):
+    """The address is asked for, not invented, and never stored."""
+
+    def _ask(self, answers, tty=True, given=None):
+        import io, sys
+        from unittest import mock
+        from virus_allostery.ncbi import resolve_email
+        fake_in = mock.Mock()
+        fake_in.isatty.return_value = tty
+        feed = iter(answers)
+        with mock.patch.object(sys, "stdin", fake_in), \
+             mock.patch("builtins.input", lambda prompt="": next(feed)), \
+             mock.patch.object(sys, "stderr", io.StringIO()):
+            return resolve_email(given)
+
+    def test_a_given_address_is_used_without_asking(self):
+        self.assertEqual(self._ask([], given="a@b.org"), "a@b.org")
+
+    def test_asks_in_a_terminal(self):
+        self.assertEqual(self._ask(["  me@lab.example  "]), "me@lab.example")
+
+    def test_reasks_after_a_malformed_answer(self):
+        self.assertEqual(self._ask(["nope", "me@lab.example"]), "me@lab.example")
+
+    def test_gives_up_after_three_bad_answers(self):
+        self.assertIsNone(self._ask(["x", "y", "z"]))
+
+    def test_never_asks_without_a_terminal(self):
+        self.assertIsNone(self._ask(["me@lab.example"], tty=False))
+
+
 if __name__ == "__main__":
     unittest.main()
