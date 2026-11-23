@@ -431,7 +431,7 @@ class TestScaffoldShapes(unittest.TestCase):
 
     @staticmethod
     def fill(text):
-        return (text.replace("  # anchor_resnum: TODO", "  anchor_resnum: 10")
+        return (text.replace("  structure: TODO_PDB_ID", "  structure: 1abc").replace("  # anchor_resnum: TODO", "  anchor_resnum: 10")
                 .replace("  # sanity_check: {resnum: TODO, residue: TODO}",
                          "  sanity_check: {resnum: 1, residue: M}"))
 

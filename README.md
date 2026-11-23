@@ -277,12 +277,34 @@ the palmcore sequence ids.
 
 Three fields deserve particular care.
 
-**`reference.species_string` is matched in full**, against the organism in the
-FASTA header — the bracketed name at the end of an NCBI defline. A substring
-would do the wrong thing: `"coronavirus 2"` is also a substring of
-`"Human coronavirus 229E"`, and selecting the wrong reference shifts every
-residue number downstream without any symptom. Zero matches and ambiguous
-matches both abort; RefSeq wins a tie between otherwise equal records.
+**The reference polymerase and palmcore are derived by default.**
+`reference.species_string: auto` and `reference.palmcore_id: auto` (or leaving
+them out) make step 002 choose them:
+
+- *Polymerase:* the sequence most similar to `reference.structure`'s own
+  sequence (local alignment, identity over the shorter sequence, 5-mer
+  shortlist for large pools). No organism name has to match NCBI's wording. A
+  best match below `reference.min_structure_identity` (default 0.90) is an
+  error that lists the closest candidates, because the numbering frame is read
+  off this sequence.
+- *Palmcore:* the sOTU whose palmcore matched that polymerase in step 002
+  (highest identity, then bitscore, then lowest id). If none did, the palmcore
+  most similar to the reference sequence, and the log says so.
+
+What was chosen, how, and the identities go to
+`results/<run>/s002_rdrp/reference_resolved.json`; nothing is written back to
+the config, and a resume does not need the network. **A value pinned in the
+config always wins**: `rdrp_accession` > `species_string` > the structure for
+the polymerase, a literal `palmcore_id` for the palmcore. The coronavirus config
+pins all three. Run unpinned from `6m71`, the same rules pick
+`YP_009725307.1` (100.0% identical) and `u944`, the values that were typed by
+hand.
+
+`species_string`, when you do pin it, **is matched in full** against the
+organism in the FASTA header, the bracketed name at the end of an NCBI defline.
+A substring would do the wrong thing: `"coronavirus 2"` is also a substring of
+`"Human coronavirus 229E"`, and a wrong reference shifts every residue number
+without any symptom. Zero and ambiguous matches both abort; RefSeq wins a tie.
 
 **The anchor motif generalises, the number does not.** The numbering frame is
 derived, not assumed:
@@ -561,10 +583,11 @@ cp config/_template.yaml config/flaviviridae.yaml
    `3D polymerase`, `PB1`.
 3. **`taxon.length_range`** — ~460 aa for 3D<sup>pol</sup>, ~760 for PB1, ~900
    for NS5, ~930 for nsp12.
-4. **`reference`** — the whole block. Take the complete organism name for
-   `species_string`, set `anchor_motif` (usually GDD), and read `anchor_resnum`
-   and an independent `sanity_check` residue off your reference sequence. If
-   the two disagree the run aborts, which is the point of having both.
+4. **`reference`** — give a PDB `structure` and `chain`; the polymerase and
+   palmcore are then derived. `anchor_motif` comes from the preset, and
+   `scripts/derive_frame.py --write` fills `anchor_resnum` and `sanity_check`
+   from the structure's author numbering. If the frame and the reference
+   sequence disagree the run aborts, which is the point of having both.
 5. **`complex`** — see below.
 6. **`hit_selection.require_annotation_any`** — the family's own vocabulary. If
    its annotations are too inconsistent for keywords, leave

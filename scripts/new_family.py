@@ -52,8 +52,8 @@ TEMPLATE = """\
 #     and copies, and all require_annotation_any keyword lists.
 #
 # WHAT YOU MUST STILL SUPPLY
-#   reference.structure, reference.species_string, reference.palmcore_id,
-#   reference.anchor_resnum, reference.sanity_check
+#   reference.structure, reference.anchor_resnum, reference.sanity_check
+#   (species_string and palmcore_id default to 'auto' and are derived)
 #   The config fails validation until the last two are set. That is deliberate.
 
 run_name: {run_name}
@@ -80,8 +80,13 @@ reference:
   # ---- fill these in -------------------------------------------------------
   structure: TODO_PDB_ID
   chain: A
-  species_string: "TODO complete organism name, matched in full"
-  palmcore_id: TODO_sOTU_ID         # which sOTU the palmcore MSA is read in
+  # 'auto': step 002 picks the polymerase most similar to `structure`, and the
+  # palmcore matched to it. What it chose, and why, is written to
+  # results/<run>/s002_rdrp/reference_resolved.json. Pin either by setting
+  # species_string / rdrp_accession / palmcore_id here; a pinned value wins.
+  species_string: auto
+  palmcore_id: auto
+  # min_structure_identity: 0.90    # best match below this is an error
 
   anchor_motif: {motif}             # verified: {motif_provenance}
   # anchor_resnum is the residue number of the motif's FIRST character, in the
@@ -328,8 +333,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"wrote {out}")
     print("\nbefore this will run, fill in:")
     print("  reference.structure          a PDB id for the family")
-    print("  reference.species_string     the complete organism name")
-    print("  reference.palmcore_id        which sOTU the palmcore MSA is read in")
+    print("  (species_string and palmcore_id are 'auto': step 002 chooses them)")
     print("  reference.anchor_resnum      the motif's first residue number")
     print("  reference.sanity_check       an independent residue to verify the frame")
     print(f"\nthen check it with:\n  python run_pipeline.py --config {out} --dry-run")

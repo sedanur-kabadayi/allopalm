@@ -92,17 +92,20 @@ reference:
   structure: <PDBID>                   # reference structure for this family
   chain: A                             # polymerase chain in that structure
 
-  # Matched IN FULL against the organism in the FASTA header (the bracketed
-  # name at the end of an NCBI defline). A substring is not good enough: it
-  # can select a different virus and shift every residue number downstream.
-  species_string: "<Complete organism name>"
-
-  # Optional but recommended: pins the reference instead of relying on the
-  # species string alone. Cross-checked against species_string.
+  # 'auto' (or leave out): step 002 picks the polymerase whose sequence is most
+  # similar to `structure`, and the palmcore matched to it. The choice and its
+  # identity go to s002_rdrp/reference_resolved.json. A best match below
+  # min_structure_identity (default 0.90) is an error, not a guess.
+  #
+  # To pin instead, set any of these; a pinned value always wins:
+  #   species_string  matched IN FULL against the organism in the FASTA header
+  #                   (a substring could select a different virus)
+  #   rdrp_accession  an exact accession
+  #   palmcore_id     an sOTU id
+  species_string: auto
+  palmcore_id: auto
+  # min_structure_identity: 0.90
   # rdrp_accession: <ACCESSION>
-
-  # The palmcore sequence whose numbering the palmcore MSA is read in.
-  palmcore_id: <sOTU id>
 
   # The catalytic motif. GDD in most viral RdRps; SDD in coronaviruses.
   anchor_motif: <GDD>

@@ -33,6 +33,7 @@ from .errors import PipelineError, ValidationError
 from .frustration import (HIGHLY, MINIMALLY, NEUTRAL, FrustrationTable,
                           load_frustration_csv, validate_against_sequences)
 from .msa import Alignment, information_content
+from .reference_resolve import effective_reference
 from .stepbase import StepPlan, StepResult, main_for
 from .steps import step_by_number
 from .util import get_logger, pct, read_table, write_table
@@ -262,7 +263,7 @@ def run(config, paths) -> StepResult:
                      for seq_id in alignment.ids}
 
     # -- polymerase numbering for each column ------------------------------
-    palm_reference_id = config.get("reference.palmcore_id", None)
+    _, palm_reference_id = effective_reference(config, paths)
     column_to_resnum: Dict[int, int] = {}
     if palm_reference_id and palm_reference_id in alignment.seqs:
         offsets = {row["sotu_id"]: row for row in read_table(residue_map_path)}
@@ -273,11 +274,11 @@ def run(config, paths) -> StepResult:
             for position, column in alignment.position_to_column(palm_reference_id).items():
                 column_to_resnum[column] = rdrp_start + (position - core_start)
         else:
-            log.warning("no residue mapping for reference.palmcore_id %r; columns "
+            log.warning("no residue mapping for reference palmcore %r; columns "
                         "will have no polymerase residue number",
                         palm_reference_id)
     else:
-        log.warning("reference.palmcore_id is not set or not in the alignment; "
+        log.warning("the reference palmcore is not set or not in the alignment; "
                     "columns will have no polymerase residue number")
 
     conserved_resnums = set()

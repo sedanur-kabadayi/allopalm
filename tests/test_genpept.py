@@ -567,7 +567,7 @@ class TestExtractionScaffold(unittest.TestCase):
                  contextlib.redirect_stderr(io.StringIO()):
                 module.main(["--family", family, "--out", str(out)])
             text = out.read_text()
-            filled = (text.replace("  # anchor_resnum: TODO", "  anchor_resnum: 10")
+            filled = (text.replace("  structure: TODO_PDB_ID", "  structure: 1abc").replace("  # anchor_resnum: TODO", "  anchor_resnum: 10")
                       .replace("  # sanity_check: {resnum: TODO, residue: TODO}",
                                "  sanity_check: {resnum: 1, residue: M}"))
             path = Path(tmp) / "filled.yaml"
@@ -614,7 +614,7 @@ class TestExtractionScaffold(unittest.TestCase):
                  contextlib.redirect_stderr(io.StringIO()):
                 scaffold.main(["--family", "Hepeviridae", "--out", str(out)])
             out.write_text(out.read_text()
-                           .replace("  # anchor_resnum: TODO", "  anchor_resnum: 10")
+                           .replace("  structure: TODO_PDB_ID", "  structure: 1abc").replace("  # anchor_resnum: TODO", "  anchor_resnum: 10")
                            .replace("  # sanity_check: {resnum: TODO, residue: TODO}",
                                     "  sanity_check: {resnum: 1, residue: M}"))
             config = load_config(out)

@@ -35,6 +35,9 @@ from virus_allostery.errors import PipelineError, ValidationError   # noqa: E402
 from virus_allostery.pdb_frame import (cross_check, fetch_entity,   # noqa: E402
                                        propose_frame)
 from virus_allostery.reference import organism_of                   # noqa: E402
+from virus_allostery.reference_resolve import (DEFAULT_MIN_IDENTITY,  # noqa: E402
+                                               is_auto,
+                                               resolve_reference_polymerase)
 from virus_allostery.reference_build import is_extracted_id          # noqa: E402
 from virus_allostery.stepbase import paths_for                      # noqa: E402
 from virus_allostery.util import configure_logging, get_logger, read_fasta  # noqa: E402
@@ -42,7 +45,7 @@ from virus_allostery.util import configure_logging, get_logger, read_fasta  # no
 log = get_logger("derive_frame")
 
 
-def pick_reference_sequence(config, paths) -> "tuple[Optional[str], str, Optional[str]]":
+def pick_reference_sequence(config, paths, entity=None) -> "tuple[Optional[str], str, Optional[str]]":
     """The reference sequence to cross-check against, if one is available."""
     fasta = config.get("taxon.reference_fasta", None)
     if not fasta:
@@ -60,6 +63,8 @@ def pick_reference_sequence(config, paths) -> "tuple[Optional[str], str, Optiona
         return None, f"{accession} is not in {path.name}", None
 
     species = (config.get("reference.species_string", "") or "").strip()
+    if is_auto(species):
+        return _pick_by_structure(config, records, entity)
     if species and not species.startswith("TODO"):
         matches = [r for r in records
                    if (organism_of(r.description) or "").strip() == species]
@@ -68,6 +73,25 @@ def pick_reference_sequence(config, paths) -> "tuple[Optional[str], str, Optiona
         return None, (f"species_string matched {len(matches)} sequences; "
                       "pin reference.rdrp_accession"), None
     return None, "neither reference.rdrp_accession nor species_string is set", None
+
+
+def _pick_by_structure(config, records, entity):
+    """The reference when species_string is 'auto': the closest sequence to the
+    structure, which is the same rule step 002 applies."""
+    if entity is None:
+        return None, "no structure sequence to compare against", None
+    min_identity = float(config.get("reference.min_structure_identity",
+                                    DEFAULT_MIN_IDENTITY))
+    try:
+        choice = resolve_reference_polymerase(
+            entity.sequence, records, organism_of=organism_of,
+            min_identity=min_identity)
+    except ValidationError as exc:
+        return None, str(exc), None
+    record = next(r for r in records if r.id == choice.accession)
+    return (record.seq,
+            f"closest to the structure: {record.id} "
+            f"({choice.identity:.1%} identical)", record.id)
 
 
 def write_back(path: Path, anchor: int, sanity: "tuple[int, str]") -> None:
@@ -169,7 +193,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     # ---- the cross-check, which is the point ------------------------------
     status = 0
     if config is not None:
-        sequence, how, reference_id = pick_reference_sequence(config, paths)
+        sequence, how, reference_id = pick_reference_sequence(config, paths, entity)
         print()
         if sequence is not None and reference_id and is_extracted_id(reference_id):
             print(f"  NOT cross-checked: {reference_id} is a region cut out of a "

@@ -111,9 +111,14 @@ def find_reference_record(
 def pick_reference(
     records: Sequence[FastaRecord],
     config,
+    accession: Optional[str] = None,
 ) -> FastaRecord:
-    """Reference record by explicit accession if configured, else by species."""
-    accession = config.get("reference.rdrp_accession", None)
+    """Reference record by explicit accession if configured, else by species.
+
+    ``accession`` overrides the config: step 011 passes the accession that
+    step 002 derived from the structure when ``species_string`` is ``auto``.
+    """
+    accession = accession or config.get("reference.rdrp_accession", None)
     if accession:
         matches = [r for r in records if r.id == accession
                    or r.id.split(".")[0] == str(accession).split(".")[0]]
@@ -131,7 +136,7 @@ def pick_reference(
         # Cross-check against the species string so a mismatched pair is loud.
         species = (config.get("reference.species_string", "") or "").strip()
         organism = organism_of(record.description)
-        if species and organism and organism != species:
+        if species and species.lower() != "auto" and organism and organism != species:
             raise ValidationError(
                 f"reference.rdrp_accession {accession!r} has organism {organism!r} "
                 f"but reference.species_string is {species!r}. One of them is wrong."

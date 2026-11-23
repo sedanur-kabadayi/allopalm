@@ -113,7 +113,7 @@ class TestPartnerFetcher(unittest.TestCase):
              contextlib.redirect_stderr(io.StringIO()):
             module.main(["--family", family, "--out", str(out)])
         text = out.read_text()
-        text = text.replace("  # anchor_resnum: TODO", "  anchor_resnum: 10")
+        text = text.replace("  structure: TODO_PDB_ID", "  structure: 1abc").replace("  # anchor_resnum: TODO", "  anchor_resnum: 10")
         text = text.replace("  # sanity_check: {resnum: TODO, residue: TODO}",
                             "  sanity_check: {resnum: 1, residue: M}")
         out.write_text(text)

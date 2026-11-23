@@ -232,8 +232,23 @@ def validate(config: Config) -> None:
         e.append("reference.anchor_resnum must be a positive integer "
                  "(residue number of the motif's first character)")
 
-    if not g("reference.species_string", None):
-        e.append("reference.species_string is required and is matched in full")
+    # species_string and palmcore_id may be 'auto' (or absent): step 002 then
+    # derives them. Deriving the polymerase needs the structure's sequence.
+    from .reference_resolve import is_auto
+    species = g("reference.species_string", None)
+    derives_polymerase = (is_auto(species) and not g("reference.rdrp_accession", None))
+    if not is_auto(species) and not isinstance(species, str):
+        e.append("reference.species_string must be a string, or 'auto'")
+    structure = str(g("reference.structure", "") or "")
+    if derives_polymerase and (not structure or structure.upper().startswith("TODO")):
+        e.append("reference.structure is required: with species_string 'auto' the "
+                 "reference polymerase is the one most similar to that structure "
+                 "(or set species_string / rdrp_accession)")
+    min_identity = g("reference.min_structure_identity", None)
+    if min_identity is not None and not (
+            isinstance(min_identity, (int, float)) and not isinstance(min_identity, bool)
+            and 0 < min_identity <= 1):
+        e.append("reference.min_structure_identity must be a fraction in (0, 1]")
 
     sanity = g("reference.sanity_check", None)
     if sanity is None:

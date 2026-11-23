@@ -31,6 +31,7 @@ from typing import Dict, List, Optional, Set
 from .errors import PipelineError, ValidationError
 from .msa import Alignment, ColumnStats
 from .reference import frame_from_config, pick_reference
+from .reference_resolve import effective_reference
 from .stepbase import StepPlan, StepResult, main_for
 from .steps import step_by_number
 from .util import FastaRecord, get_logger, pct, read_table, write_table
@@ -72,6 +73,7 @@ def plan(config, paths) -> StepPlan:
                 "species_string": config.get("reference.species_string", None),
                 "rdrp_accession": config.get("reference.rdrp_accession", None),
                 "palmcore_id": config.get("reference.palmcore_id", None),
+                "structure": config.get("reference.structure", None),
                 "anchor_motif": config.get("reference.anchor_motif", None),
                 "anchor_resnum": config.get("reference.anchor_resnum", None),
             },
@@ -174,7 +176,9 @@ def run(config, paths) -> StepResult:
     rdrp_alignment = Alignment.load(rdrp_msa_path)
     palm_alignment = Alignment.load(palm_msa_path)
 
-    reference = pick_reference(reference_records(mapping_rows), config)
+    accession, palm_reference_id = effective_reference(config, paths)
+    reference = pick_reference(reference_records(mapping_rows), config,
+                               accession=accession)
     log.info("reference polymerase: %s", reference.id)
     if reference.id not in rdrp_alignment.seqs:
         raise ValidationError(
@@ -191,11 +195,10 @@ def run(config, paths) -> StepResult:
             "removing gaps). The MSA and the mapping table are out of step."
         )
 
-    palm_reference_id = config.get("reference.palmcore_id", None)
     if not palm_reference_id:
         raise ValidationError(
-            "reference.palmcore_id is required: it is the palmcore sequence whose "
-            "numbering the palmcore MSA columns are read in"
+            "no reference palmcore: set reference.palmcore_id, or leave it as "
+            "'auto' and let step 002 choose it"
         )
     if palm_reference_id not in palm_alignment.seqs:
         raise ValidationError(

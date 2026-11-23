@@ -222,7 +222,7 @@ class TestScaffolder(unittest.TestCase):
             out = Path(tmp) / "f.yaml"
             self.run_script("--family", "Flaviviridae", "--out", str(out))
             t = out.read_text()
-            t = t.replace("  # anchor_resnum: TODO", "  anchor_resnum: 664")
+            t = t.replace("  structure: TODO_PDB_ID", "  structure: 1abc").replace("  # anchor_resnum: TODO", "  anchor_resnum: 664")
             t = t.replace("  # sanity_check: {resnum: TODO, residue: TODO}",
                           "  sanity_check: {resnum: 1, residue: M}")
             out.write_text(t)
