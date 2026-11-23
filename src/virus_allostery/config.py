@@ -355,6 +355,19 @@ def validate(config: Config) -> None:
                  f"{sorted(VALID_DENOMINATORS)}")
 
     # -- ranking -----------------------------------------------------------
+    import re as _re
+    for key in ("min_rdrp_pct", "min_palm_pct", "min_avg_conservation"):
+        value = g(f"ranking.{key}", None)
+        if isinstance(value, str):
+            match = _re.match(r"^p(\d{1,3}(?:\.\d+)?)$", value.strip(), _re.I)
+            if not match:
+                e.append(f"ranking.{key} {value!r} must be a number or a "
+                         "percentile like 'p85'")
+            elif not 0 <= float(match.group(1)) <= 100:
+                e.append(f"ranking.{key} {value!r}: percentile must be p0..p100")
+        elif value is not None and not _is_number(value):
+            e.append(f"ranking.{key} must be a number or a percentile like 'p85'")
+
     weights = g("ranking.weights", {})
     if not isinstance(weights, Mapping) or not weights:
         e.append("ranking.weights must be a non-empty mapping")

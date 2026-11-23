@@ -13,6 +13,7 @@ config now.  The weighted score is the same arithmetic the original did with
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Dict, List
 
@@ -46,6 +47,43 @@ def plan(config, paths) -> StepPlan:
             "weights": config.get("ranking.weights", {}),
         },
     )
+
+
+PERCENTILE_RE = re.compile(r"^p(\d{1,3}(?:\.\d+)?)$", re.IGNORECASE)
+
+
+def resolve_threshold(value, observed: List[float], *, label: str = "") -> float:
+    """A number passes through; ``p85`` becomes the 85th percentile of the data.
+
+    An absolute threshold means different things to different families: 30% of
+    39 complex structures is about 12 of them, but 30% of Filoviridae's 12 is
+    3.6, so a couple of structures would clear a bar meant to mean consensus.
+    A percentile is at least comparable across families.
+
+    It is not the default. Percentiles always keep a fixed *fraction* of the
+    input, so they cannot tell a family with many good pockets from one with
+    none -- which is exactly what an absolute threshold does say.
+    """
+    if isinstance(value, str):
+        match = PERCENTILE_RE.match(value.strip())
+        if not match:
+            raise ValidationError(
+                f"ranking threshold {label or ''} {value!r} must be a number or "
+                "a percentile like 'p85'")
+        percentile = float(match.group(1))
+        if not 0 <= percentile <= 100:
+            raise ValidationError(
+                f"ranking threshold {label or ''} {value!r}: a percentile must "
+                "be between p0 and p100")
+        if not observed:
+            raise ValidationError(
+                f"cannot resolve {value!r} for {label}: no values to take a "
+                "percentile of")
+        resolved = float(np.percentile(np.asarray(observed, dtype=float), percentile))
+        log.info("  %s: %s -> %.2f (%d values)", label or "threshold", value,
+                 resolved, len(observed))
+        return resolved
+    return float(value)
 
 
 def _mean(values: List[float]):
@@ -146,12 +184,32 @@ def score_cluster(cluster: List[Dict], weights: Dict[str, float]) -> Dict:
     }
 
 
+def _column(rows: List[Dict], key: str) -> List[float]:
+    out = []
+    for row in rows:
+        try:
+            out.append(float(row[key]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
 def rank_regions(rows: List[Dict], config) -> List[Dict]:
+    thresholds = {
+        "min_rdrp_pct": (config.get("ranking.min_rdrp_pct", 30), "rdrp_pocket_pct"),
+        "min_palm_pct": (config.get("ranking.min_palm_pct", 12), "palmcore_pocket_pct"),
+        "min_avg_conservation": (config.get("ranking.min_avg_conservation", 80),
+                                 "avg_seq_conservation"),
+    }
+    resolved = {
+        name: resolve_threshold(value, _column(rows, column), label=name)
+        for name, (value, column) in thresholds.items()
+    }
     filtered = filter_residues(
         rows,
-        min_rdrp_pct=float(config.get("ranking.min_rdrp_pct", 30)),
-        min_palm_pct=float(config.get("ranking.min_palm_pct", 12)),
-        min_avg_conservation=float(config.get("ranking.min_avg_conservation", 80)),
+        min_rdrp_pct=resolved["min_rdrp_pct"],
+        min_palm_pct=resolved["min_palm_pct"],
+        min_avg_conservation=resolved["min_avg_conservation"],
     )
     if not filtered:
         raise ValidationError(

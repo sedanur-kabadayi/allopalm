@@ -374,6 +374,42 @@ alignment at all:
   built no tree. This is an upstream data limit, not a config problem, and the
   preset is marked unsupported.
 
+### The numbering frame, derived from the structure
+
+`reference.anchor_resnum` and `reference.sanity_check` are the guard against
+being handed the wrong sequence, and they only work when the number comes from
+somewhere *other* than the sequence being numbered. Read off the sequence
+itself, the offset is `+1` by construction and the check verifies nothing.
+
+The config already names a structure, and PDB author residue numbering is that
+independent source:
+
+```bash
+python scripts/derive_frame.py --config config/coronaviridae.yaml
+python scripts/derive_frame.py --config config/flaviviridae.yaml --write
+```
+
+It locates the catalytic motif in the structure, reads its author residue
+number, proposes a second residue at least 100 positions away (rarer amino
+acids first, so a shift cannot land on another one by luck), and — when
+`taxon.reference_fasta` is present — checks the sequence against the structure
+before writing anything. `--write` refuses while that check fails.
+
+On the coronavirus config it recovers `anchor_resnum: 759` from 6M71 chain A
+and confirms the reference sequence agrees. Fed an ORF1ab polyprotein instead
+of nsp12, it fails with the offset named:
+
+```
+CROSS-CHECK FAILED against reference.rdrp_accession YP_009725307.1:
+  - the structure puts SDD at residue 759, but in the reference sequence it is
+    at position 4852 -- an offset of -4092 rather than +1. The sequence is
+    probably a polyprotein where the mature protein was expected.
+```
+
+What it cannot catch is a structure and a sequence that share the *same* wrong
+convention, which is why the proposal is printed for a human rather than
+applied silently.
+
 ### Partner query FASTAs
 
 Step 006 searches each partner subunit with its own query sequences, so every
@@ -510,6 +546,7 @@ suite runs in well under a second on a ten-sequence fixture set.
 | `test_msa_gaps.py` | gaps as missing data, coverage denominators, no pseudocount |
 | `test_frustration.py` | class-mapping verification, sequence validation, the identity split |
 | `test_config.py` | defaults, validation, step skipping |
+| `test_pdb_frame.py` | frame derivation from a structure, the cross-check, percentile thresholds |
 | `test_ncbi_queries.py` | Entrez query building, length filtering, the partner fetcher |
 | `test_family_presets.py` | the preset table, Serratus reader, layout vocabulary, scaffolder |
 | `test_palmdb_taxonomy.py` | the PalmDB cross-check: four buckets, step 001 integration, the script |
