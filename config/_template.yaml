@@ -54,6 +54,32 @@ taxon:
   # 3Dpol is ~460 aa, flaviviral NS5 ~900, coronaviral nsp12 ~930, PB1 ~760.
   length_range: [<min_aa>, <max_aa>]
 
+  # Optional. Many polymerases are deposited only inside an uncleaved polyprotein.
+  # This cuts them out using the records' own annotation and adds them to the
+  # reference set (build_database.py does the fetching; scripts/new_family.py
+  # fills this in for the families that have a preset).
+  #
+  # WHAT IS CUT. prefer: core takes NCBI's CDD "catalytic core domain of RNA-
+  # dependent RNA polymerase", which is uniform across families but SHORTER than
+  # the mature chain (274 aa for Hepeviridae, 566 for Flavivirus NS5, whose
+  # mature chain is 900+ with the methyltransferase). prefer: mature takes a
+  # mat_peptide you name; mature_then_core mixes the two definitions in one set.
+  # Every record's source is written to <reference_fasta>.extraction.tsv.
+  # polyprotein_extraction:
+  #   query: >-
+  #     "<Family>"[Organism] AND ("polyprotein"[Protein Name]) AND srcdb_refseq[Properties]
+  #   prefer: core                  # core | mature | mature_then_core
+  #   # mature_names: ["3D", "3Dpol"]   # only for mature / mature_then_core
+  #   combine: add                  # add | only. only drops the records deposited
+  #                                 # as the mature protein; right where they are
+  #                                 # incompatible with the extracted ones
+  #   length_range: [<min_aa>, <max_aa>]   # a sanity bound, not a completeness test
+  #   min_motifs: 3                 # keep regions containing >= this many annotated
+  #                                 # polymerase motif sites (A, B, C): a truncated
+  #                                 # domain loses them
+  #   max_records: 5000             # refuse a query matching more; restrict it with
+  #                                 # srcdb_refseq[Properties] instead of raising this
+
   # Optional: keyword -> label, only used to colour the mapping spreadsheet.
   # genus_patterns:
   #   <Genus>: [<keyword>, <keyword>]

@@ -72,10 +72,10 @@ taxon:
 
   ncbi_query: >-
     {family}[Organism] AND ({rdrp_name}[Protein Name] OR
-    RNA-dependent RNA polymerase[Protein Name]) AND {lo}:{hi}[Sequence Length]
+    RNA-dependent RNA polymerase[Protein Name]) AND {q_lo}:{q_hi}[Sequence Length]
   reference_fasta: data/ncbi/{slug}_rdrp.faa
   length_range: [{lo}, {hi}]        # UNVERIFIED
-
+{extraction_block}
 reference:
   # ---- fill these in -------------------------------------------------------
   structure: TODO_PDB_ID
@@ -206,7 +206,48 @@ def render(preset, msa: str, run_name: str, year: str) -> str:
         extract_lines = ""
         annotations = list(preset.require_annotation_any)
 
+    q_lo, q_hi = lo, hi                      # the standalone records' bounds
+    extraction_block = ""
+    x = preset.extraction
+    if x:
+        xlo, xhi = x["length_range"]
+        if x.get("combine", "add") == "only":
+            lo, hi = xlo, xhi
+        else:
+            lo, hi = min(lo, xlo), max(hi, xhi)
+        terms = " OR ".join(f'"{n}"[Protein Name]' for n in x["names"])
+        extra = "srcdb_refseq[Properties]" if x.get("refseq_only") else ""
+        query = f'"{preset.name}"[Organism] AND ({terms})' + (f" AND ({extra})" if extra else "")
+        meas = x.get("measured") or {}
+        notes = [
+            "# Cut the polymerase out of annotated polyproteins and add it to the",
+            "# reference set. What is cut is the CDD catalytic core domain, which is",
+            "# SHORTER than the mature chain; every record's source is in the audit.",
+        ]
+        if meas:
+            notes.append(f"# Measured {meas['counted']}: RefSeq gives {meas['refseq_kept']} of "
+                         f"{meas['refseq_records']} polymerases; "
+                         f"{meas['full_length_with_core']} of {meas['full_length_records']} "
+                         f"near-full-length GenBank records carry the annotation.")
+        if x.get("refseq_only"):
+            notes.append("# RefSeq only, because the unrestricted query matches "
+                         f"{meas.get('genbank_total', 'a great many'):,} records. "
+                         "Drop the filter and raise max_records for more.")
+        if x.get("combine") == "only":
+            notes.append("# combine: only -- " + " ".join(str(x.get("combine_reason", "")).split()))
+        block = "\n".join("  " + n for n in notes)
+        extraction_block = (
+            f"\n{block}\n"
+            "  polyprotein_extraction:\n"
+            f"    query: >-\n      {query}\n"
+            f"    prefer: {x.get('prefer', 'core')}\n"
+            f"    combine: {x.get('combine', 'add')}\n"
+            f"    length_range: {list(x['length_range'])}\n"
+            f"    min_motifs: {x.get('min_motifs', 3)}\n"
+            "    max_records: 5000\n")
+
     return TEMPLATE.format(
+        extraction_block=extraction_block, q_lo=q_lo, q_hi=q_hi,
         database_lines=database_lines, extract_lines=extract_lines,
         family=preset.name, run_name=run_name, slug=slug, msa=msa,
         rdrp_name=preset.rdrp_name, motif=preset.anchor_motif,

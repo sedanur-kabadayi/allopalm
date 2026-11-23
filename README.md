@@ -366,13 +366,13 @@ alignment at all:
 - **Polyproteins.** Two different things, and they were once confused.
   *Monomeric* families whose polymerase is cleaved from a polyprotein
   (Picornaviridae, Flaviviridae, Hepeviridae, Astroviridae, Caliciviridae) are
-  not blocked by it: step 002 matches palmcores to records deposited as the
-  mature protein, and steps 003-005, which only feed partner retrieval, are
-  skipped. What limits them is how many such records exist, which the presets
-  record with a date (Picornaviridae 760, Astroviridae 456, Caliciviridae 159,
-  Flaviviridae 94, **Hepeviridae 4**). *Families with partners cleaved from the
-  same polyprotein* (Coronaviridae) genuinely need the polyprotein, because step
-  006 looks for nsp7 and nsp8 inside it. See the next section.
+  not blocked by it: steps 003-005, which only feed partner retrieval, are
+  skipped, and step 002 matches palmcores to a reference set that can be
+  enlarged by cutting the polymerase out of annotated polyproteins (see
+  "Cutting the polymerase out of polyproteins" below). *Families with partners
+  cleaved from the same polyprotein* (Coronaviridae) genuinely need the
+  polyprotein, because step 006 looks for nsp7 and nsp8 inside it. See
+  "Polyprotein sources".
 - **Intra-family splits.** Orthoflavivirus `NS5` is ~900 aa; Hepacivirus
   `NS5B` is ~590 aa. One alignment over both is mostly gaps. Filter to a genus.
 - **Permuted palms.** Birnaviridae's palm runs C-A-B, which is how PalmDB
@@ -445,6 +445,73 @@ Verified on the real SARS-CoV-2 RefSeq polyprotein (YP_009724389.1): steps
 004-006 recover nsp12 at 4393-5324, nsp7 at 3860-3942 and nsp8 at 3943-4140,
 each byte-identical to the mature protein. Without the option, the same hit is
 rejected as too long and step 005 aborts, which is the failure this fixes.
+
+### Cutting the polymerase out of polyproteins
+
+For a monomeric family whose polymerase is deposited mostly inside an uncleaved
+polyprotein, few records hold it as a mature protein: Picornaviridae 760,
+Flaviviridae 94, **Hepeviridae 4** (counted 2026-11-23). The polyproteins already
+say where the polymerase is, so `build_database.py` can cut it out and add it to
+the reference set:
+
+```bash
+python scripts/build_database.py --config config/hepeviridae.yaml --dry-run
+python scripts/survey_polyproteins.py --config config/hepeviridae.yaml \
+    --full-length-aa 1500 --email you@example.org
+```
+
+Set `taxon.polyprotein_extraction` (the scaffolder fills it in for the five
+families above). The polyproteins are fetched as GenPept, the polymerase is
+located from their annotation, and the result is merged with the records
+deposited as the mature protein. Every record's fate is written to
+`<reference_fasta>.extraction.tsv`.
+
+**What is cut is not always the mature chain.** NCBI's annotation offers two
+different things:
+
+| `prefer` | source | for example |
+|---|---|---|
+| `core` (default) | the CDD *catalytic core domain* of the RdRp | 274 aa in Hepeviridae, 239 in Astroviridae, 566 in Flavivirus NS5 |
+| `mature` | a `mat_peptide` you name in `mature_names` | `3D`, 459 aa in rabovirus A1 |
+| `mature_then_core` | the mature chain where annotated, else the domain | mixes the two, and says so |
+
+`core` is the default because it is present across all five families, whereas
+`mat_peptide` appears only on some records (none of the Hepeviridae,
+Astroviridae, Flaviviridae or Caliciviridae records inspected had one). The
+cost is that the "full-length polymerase" for these families is the catalytic
+domain. For Flaviviridae that is also the point: the whole-NS5 records include
+the methyltransferase and the extracted domain does not, so the preset sets
+`combine: only` and the incompatible records are not mixed in.
+
+**The motif sites are the completeness test.** The same records annotate
+"conserved polymerase motif A/B/C" as `Site` features, and they must fall inside
+the extracted region. `min_motifs: 3` keeps only regions containing them. This
+matters more than a length bound: some complete cores are simply *defined*
+shorter by a different CDD model (316-356 aa against 459 in Picornaviridae, all
+with every motif inside), so a tight length range threw away 17% of valid
+polymerases, while a truncated domain from a partial record loses its motifs.
+`length_range` is kept as a loose sanity bound.
+
+How well it works, measured 2026-11-23:
+
+| family | RefSeq polyproteins | polymerases kept | GenBank near-full-length with the annotation |
+|---|---|---|---|
+| Picornaviridae | 197 | 194 | 91% (118 of 130) |
+| Flaviviridae | 88 | 86 | 77% (128 of 167) |
+| Hepeviridae | 7 | 6 | 96% (87 of 91) |
+| Astroviridae | 19 | 19 | 98% (128 of 130) |
+| Caliciviridae | 25 | 25 | **37% (28 of 75)** |
+
+Read those with three caveats. *Annotated records are not a random sample*:
+Caliciviridae is the clear case, where many full-length records (rabbit
+haemorrhagic disease virus among them) carry no domain annotation at all. *The
+RefSeq default is thin for some families* -- 6 distinct Hepeviridae polymerases
+against 153 sOTUs -- which is why Hepeviridae and Astroviridae drop the RefSeq
+restriction (4,276 and 1,162 records fit the 5,000-record budget), while
+Picornaviridae, Flaviviridae and Caliciviridae keep it, being far too large. And
+*an extracted region's numbering is not the structure's*: `derive_frame.py` says
+so and skips the +1 offset test for a reference cut out of a polyprotein, and
+the `sanity_check` residue has to fall inside the region.
 
 ### Partner query FASTAs
 
@@ -583,6 +650,7 @@ suite runs in well under a second on a ten-sequence fixture set.
 | `test_frustration.py` | class-mapping verification, sequence validation, the identity split |
 | `test_config.py` | defaults, validation, step skipping |
 | `test_pdb_frame.py` | frame derivation from a structure, the cross-check, percentile thresholds |
+| `test_genpept.py` | extraction from real GenPept records, `min_motifs`, the merge, the build plan, the survey, the frame guard |
 | `test_polyprotein_extraction.py` | aligned-region selection, the real SARS-CoV-2 polyprotein through steps 004-006, the database plan |
 | `test_ncbi_queries.py` | Entrez query building, length filtering, the partner fetcher |
 | `test_family_presets.py` | the preset table, Serratus reader, layout vocabulary, scaffolder |

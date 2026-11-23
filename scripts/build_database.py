@@ -35,11 +35,15 @@ if SRC.is_dir() and str(SRC) not in sys.path:
 
 from virus_allostery.config import load_config                      # noqa: E402
 from virus_allostery.errors import PipelineError                    # noqa: E402
-from virus_allostery.ncbi import fetch_protein_fasta                # noqa: E402
+from virus_allostery.ncbi import fetch_protein_records              # noqa: E402
+from virus_allostery.reference_build import (AUDIT_FIELDS,          # noqa: E402
+                                             ExtractionSettings,
+                                             merge_reference, process_genpept)
 from virus_allostery.stepbase import paths_for                      # noqa: E402
 from virus_allostery.util import (configure_logging, ensure_dir,    # noqa: E402
                                   get_logger, read_fasta, require_tool,
-                                  run_cmd, sha256_file, tool_version)
+                                  run_cmd, sha256_file, tool_version,
+                                  write_fasta, write_table)
 
 log = get_logger("build_database")
 
@@ -53,12 +57,15 @@ def build_index(fasta: Path, database: Path) -> None:
 
 @dataclass
 class BuildJob:
-    """One NCBI fetch, and optionally the MMseqs2 index built from it."""
+    """One step of building the reference and search sets."""
 
-    role: str                  # "reference" or "source"
+    role: str                  # standalone | polyproteins | reference | source
     query: str
     fasta: Path
     index: Optional[Path] = None
+    rettype: str = "fasta"     # "gp" for GenPept, which carries the annotation
+    max_records: Optional[int] = None
+    derived: bool = False      # produced from other jobs rather than fetched
 
 
 def plan_jobs(config, paths) -> List[BuildJob]:
@@ -66,8 +73,10 @@ def plan_jobs(config, paths) -> List[BuildJob]:
 
     Two different record sets are in play, and conflating them was a bug:
 
-    reference  the polymerase itself, as deposited as a mature protein. Step 002
-               matches each palmcore to one of these.
+    reference  the polymerase itself. Step 002 matches each palmcore to one of
+               these. It is what was deposited as the mature protein, plus --
+               when ``taxon.polyprotein_extraction`` is set -- polymerases cut
+               out of annotated polyproteins using their own annotation.
     source     the records that *contain* the polymerase, which for a
                same_polyprotein family means the polyprotein. Step 006 looks for
                partners inside them. Built only when ``search.ncbi_query`` is
@@ -77,24 +86,91 @@ def plan_jobs(config, paths) -> List[BuildJob]:
     A monomeric family needs no search database at all: steps 003-005 feed only
     partner retrieval and are skipped without partners.
     """
-    reference = BuildJob(
-        role="reference",
-        query=config.require("taxon.ncbi_query"),
-        fasta=paths.resolve(config.require("taxon.reference_fasta")),
-    )
+    ref_query = config.require("taxon.ncbi_query")
+    ref_fasta = paths.resolve(config.require("taxon.reference_fasta"))
+    settings = ExtractionSettings.from_config(config)
+
     database = config.get("search.database", None)
     database = paths.resolve(database) if database else None
     source_query = config.get("search.ncbi_query", None)
 
-    jobs = [reference]
+    jobs: List[BuildJob] = []
+    if settings is None:
+        jobs.append(BuildJob(role="reference", query=ref_query, fasta=ref_fasta))
+    else:
+        if settings.combine == "add":
+            jobs.append(BuildJob(role="standalone", query=ref_query,
+                                 fasta=Path(str(ref_fasta) + ".standalone.faa")))
+        jobs.append(BuildJob(role="polyproteins", query=settings.query,
+                             fasta=Path(str(ref_fasta) + ".polyproteins.gp"),
+                             rettype="gp", max_records=settings.max_records))
+        jobs.append(BuildJob(
+            role="reference", derived=True, fasta=ref_fasta,
+            query=("merge of the standalone records and the polymerases cut from "
+                   "the polyproteins" if settings.combine == "add"
+                   else "the polymerases cut from the polyproteins only")))
+    reference = next(j for j in jobs if j.role == "reference")
+
     if database is None:
         return jobs
     if source_query:
         jobs.append(BuildJob(role="source", query=" ".join(str(source_query).split()),
-                             fasta=Path(str(database) + ".source.faa"), index=database))
+                             fasta=Path(str(database) + ".source.faa"), index=database,
+                             max_records=5000))
     else:
         reference.index = database
     return jobs
+
+
+def extract_and_merge(config, paths, jobs: List[BuildJob],
+                      settings: ExtractionSettings) -> dict:
+    """Cut polymerases out of the fetched polyproteins and merge the set.
+
+    Writes the extracted FASTA and a per-record audit beside the reference set,
+    prints what happened, and returns the numbers for the provenance file.
+    """
+    by_role = {j.role: j for j in jobs}
+    gp = by_role["polyproteins"].fasta
+    final = by_role["reference"].fasta
+
+    result = process_genpept(gp.read_text(), settings)
+    extracted_path = write_fasta(Path(str(final) + ".extracted.faa"), result.kept)
+    audit_path = write_table(Path(str(final) + ".extraction.tsv"), result.audit_rows,
+                             fieldnames=AUDIT_FIELDS)
+
+    print()
+    print("  polymerase extraction from annotated polyproteins")
+    for line in result.summary_lines():
+        print("    " + line)
+    print(f"    audit: {audit_path}")
+    print()
+
+    standalone = []
+    if "standalone" in by_role:
+        standalone = read_fasta(by_role["standalone"].fasta)
+    merged = merge_reference(standalone, result.kept, settings.combine)
+    if not merged:
+        raise PipelineError(
+            "the reference set is empty after extraction. See the audit for why "
+            f"every polyprotein was rejected: {audit_path}")
+    write_fasta(final, merged)
+    log.info("reference set: %d record(s) = %d standalone + %d extracted "
+             "(combine: %s) -> %s", len(merged), len(standalone),
+             len(result.kept), settings.combine, final)
+    return {
+        "settings": {"prefer": settings.prefer, "combine": settings.combine,
+                     "length_range": settings.length_range,
+                     "mature_names": settings.mature_names},
+        "records_parsed": result.summary["records"],
+        "extracted": result.summary["extracted"],
+        "kept": result.summary["kept"],
+        "by_decision": result.summary["by_decision"],
+        "by_source": result.summary["by_source"],
+        "standalone_records": len(standalone),
+        "reference_records": len(merged),
+        "audit": str(audit_path),
+        "extracted_fasta": str(extracted_path),
+    }
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -108,10 +184,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--fasta-only", action="store_true",
                         help="download sequences but do not build the index")
     parser.add_argument("--force", action="store_true",
-                        help="re-download even if the FASTA already exists")
-    parser.add_argument("--max-records", type=int, default=5000,
-                        help="refuse a source query matching more records than this "
-                             "(default 5000); the reference set is not capped")
+                        help="re-download even if the files already exist")
+    parser.add_argument("--max-records", type=int, default=None,
+                        help="override the record budget for the source and "
+                             "polyprotein queries (default 5000)")
     parser.add_argument("--dry-run", action="store_true",
                         help="print what would be fetched and built, then stop")
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -123,14 +199,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     config = load_config(args.config)
     paths = paths_for(config)
     jobs = plan_jobs(config, paths)
+    settings = ExtractionSettings.from_config(config)
 
     print()
     for job in jobs:
-        print(f"  {job.role:<10} {job.fasta}")
-        print(f"  {'':<10} query: {job.query}")
+        kind = " (derived)" if job.derived else ""
+        print(f"  {job.role + kind:<22} {job.fasta}")
+        print(f"  {'':<22} {'' if job.derived else 'query: '}{job.query}")
         if job.index:
-            print(f"  {'':<10} -> MMseqs2 index {job.index}")
-    if len(jobs) == 1 and jobs[0].index is None:
+            print(f"  {'':<22} -> MMseqs2 index {job.index}")
+    if not any(j.index for j in jobs):
         print("\n  No search database: steps 003-005 feed only partner retrieval and "
               "are skipped for a family without partners.")
     print()
@@ -145,31 +223,45 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
 
     records = []
-    for job in jobs:
+    for job in (j for j in jobs if not j.derived):
         if job.fasta.exists() and not args.force:
-            n = len(read_fasta(job.fasta))
-            log.info("%s already exists (%d sequences); use --force to re-download",
+            from virus_allostery.ncbi import count_records
+            n = count_records(job.fasta, job.rettype)
+            log.info("%s already exists (%d records); use --force to re-download",
                      job.fasta, n)
         else:
-            info = fetch_protein_fasta(
-                job.query, args.email, job.fasta, api_key=args.api_key,
-                max_records=args.max_records if job.role == "source" else None)
+            budget = args.max_records or job.max_records
+            info = fetch_protein_records(
+                job.query, args.email, job.fasta, rettype=job.rettype,
+                api_key=args.api_key, max_records=budget)
             n = int(info["n_written"])
-            log.info("wrote %d sequences to %s", n, job.fasta)
+            log.info("wrote %d records to %s", n, job.fasta)
         records.append({"role": job.role, "ncbi_query": job.query,
-                        "n_sequences": n, "fasta": str(job.fasta),
-                        "fasta_sha256": sha256_file(job.fasta)})
+                        "n_records": n, "file": str(job.fasta),
+                        "sha256": sha256_file(job.fasta)})
 
-    indexed = next((r for j, r in zip(jobs, records) if j.index), records[0])
+    extraction = None
+    if settings is not None:
+        extraction = extract_and_merge(config, paths, jobs, settings)
+    for job in jobs:
+        if job.derived and job.fasta.exists():
+            records.append({"role": job.role, "ncbi_query": job.query,
+                            "n_records": len(read_fasta(job.fasta)),
+                            "file": str(job.fasta), "sha256": sha256_file(job.fasta)})
+
+    indexed_job = next((j for j in jobs if j.index), None)
+    indexed = next((r for r in records if indexed_job and r["file"] == str(indexed_job.fasta)),
+                   records[-1])
     provenance = {
         "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "taxon": config.get("taxon.name"),
         # the indexed set, which is what a search actually runs against
         "ncbi_query": indexed["ncbi_query"],
-        "n_sequences": indexed["n_sequences"],
-        "fasta": indexed["fasta"],
-        "fasta_sha256": indexed["fasta_sha256"],
+        "n_sequences": indexed["n_records"],
+        "fasta": indexed["file"],
+        "fasta_sha256": indexed["sha256"],
         "jobs": records,
+        "polyprotein_extraction": extraction,
         "mmseqs_version": tool_version("mmseqs"),
     }
 
@@ -182,7 +274,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             else:
                 build_index(job.fasta, job.index)
                 provenance["database"] = str(job.index)
-    out_base = anchor if anchor is not None else jobs[0].fasta
+    out_base = anchor if anchor is not None else next(
+        j for j in jobs if j.role == "reference").fasta
     provenance_path = Path(str(out_base) + ".provenance.json")
     ensure_dir(provenance_path.parent)
     provenance_path.write_text(json.dumps(provenance, indent=2))

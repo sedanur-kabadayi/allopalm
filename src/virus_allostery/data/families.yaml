@@ -105,13 +105,30 @@ Flaviviridae:
   polyprotein_cleaved: false
   # Measured at 2026-11-23 with the preset's own protein names and length bounds.
   ncbi_mature: {count: 94, polyprotein_named: 59895, bounds: [550, 950], counted: "2026-11-23"}
+  # Cut the polymerase out of annotated polyproteins (build_database.py).
+  # Bounds and counts are measured, not taken from the literature; see
+  # docs in the README.
+  extraction:
+    names: ["polyprotein", "genome polyprotein"]
+    refseq_only: true
+    prefer: core
+    combine: only
+    combine_reason: >-
+      NS5 deposited whole is ~900 aa and includes the methyltransferase; the
+      extracted RdRp domain is ~567 and does not. Mixing them puts two
+      incompatible definitions of the polymerase in one set.
+    length_range: [450, 600]
+    min_motifs: 3
+    measured: {counted: "2026-11-23", refseq_records: 88, refseq_kept: 86, genbank_total: 59895, genbank_sampled: 300, full_length_aa: 3000, full_length_records: 167, full_length_with_core: 128}
   require_annotation_any: ["NS5", "NS5B", "RNA-dependent RNA polymerase", "RdRp"]
   partners: []
   warn: >-
     Two incompatible architectures in one family: Orthoflavivirus NS5 is ~900 aa
-    (MTase fused to RdRp) while Hepacivirus/Pestivirus NS5B is ~590 aa (RdRp
-    only). A single alignment over both is mostly gaps. Filter to one genus, or
-    trim to the RdRp domain, before trusting the conservation numbers.
+    (methyltransferase fused to the RdRp) while Hepacivirus/Pestivirus NS5B is
+    ~590 aa (RdRp only). A single alignment over both is mostly gaps. The
+    extraction below uses the RdRp domain for every record and sets
+    combine: only, so the whole-NS5 records are not mixed in; if you turn that
+    off, filter to one genus first.
   notes: "NCBI often stores the whole polyprotein; see polyprotein_cleaved."
 
 Picornaviridae:
@@ -126,6 +143,17 @@ Picornaviridae:
   polyprotein_cleaved: false
   # Measured at 2026-11-23 with the preset's own protein names and length bounds.
   ncbi_mature: {count: 760, polyprotein_named: 81018, bounds: [440, 500], counted: "2026-11-23"}
+  # Cut the polymerase out of annotated polyproteins (build_database.py).
+  # Bounds and counts are measured, not taken from the literature; see
+  # docs in the README.
+  extraction:
+    names: ["polyprotein", "genome polyprotein"]
+    refseq_only: true
+    prefer: core
+    combine: add
+    length_range: [300, 480]
+    min_motifs: 3
+    measured: {counted: "2026-11-23", refseq_records: 197, refseq_kept: 194, genbank_total: 81018, genbank_sampled: 300, full_length_aa: 2000, full_length_records: 130, full_length_with_core: 118}
   require_annotation_any: ["3D", "3Dpol", "RNA-dependent RNA polymerase", "RdRp"]
   partners: []
   notes: >-
@@ -145,6 +173,17 @@ Caliciviridae:
   polyprotein_cleaved: false
   # Measured at 2026-11-23 with the preset's own protein names and length bounds.
   ncbi_mature: {count: 159, polyprotein_named: 5602, bounds: [480, 560], counted: "2026-11-23"}
+  # Cut the polymerase out of annotated polyproteins (build_database.py).
+  # Bounds and counts are measured, not taken from the literature; see
+  # docs in the README.
+  extraction:
+    names: ["polyprotein", "ORF1", "non-structural polyprotein"]
+    refseq_only: true
+    prefer: core
+    combine: add
+    length_range: [290, 330]
+    min_motifs: 3
+    measured: {counted: "2026-11-23", refseq_records: 25, refseq_kept: 25, genbank_total: 6353, genbank_sampled: 300, full_length_aa: 1800, full_length_records: 75, full_length_with_core: 28}
   require_annotation_any: ["NS7", "3D", "RNA-dependent RNA polymerase", "RdRp", "Pro-Pol"]
   partners: []
   notes: "Norovirus/Sapovirus; sometimes a stable 3CD-like Pro-Pol precursor."
@@ -175,12 +214,19 @@ Hepeviridae:
   polyprotein_cleaved: false
   # Measured at 2026-11-23 with the preset's own protein names and length bounds.
   ncbi_mature: {count: 4, polyprotein_named: 3432, bounds: [450, 550], counted: "2026-11-23"}
+  # Cut the polymerase out of annotated polyproteins (build_database.py).
+  # Bounds and counts are measured, not taken from the literature; see
+  # docs in the README.
+  extraction:
+    names: ["polyprotein", "ORF1", "non-structural polyprotein"]
+    refseq_only: false
+    prefer: core
+    combine: add
+    length_range: [180, 420]
+    min_motifs: 3
+    measured: {counted: "2026-11-23", refseq_records: 7, refseq_kept: 6, genbank_total: 4276, genbank_sampled: 300, full_length_aa: 1500, full_length_records: 91, full_length_with_core: 87}
   require_annotation_any: ["RNA-dependent RNA polymerase", "RdRp", "non-structural polyprotein", "ORF1"]
   partners: []
-  warn: >-
-    Not runnable in practice at this length range. Extracting the RdRp from the
-    ORF1 polyproteins would fix that, but needs mature-chain boundaries this
-    pipeline does not yet have.
   notes: "NCBI records are usually the ~1700 aa ORF1; needs domain extraction."
 
 Astroviridae:
@@ -195,6 +241,17 @@ Astroviridae:
   polyprotein_cleaved: false
   # Measured at 2026-11-23 with the preset's own protein names and length bounds.
   ncbi_mature: {count: 456, polyprotein_named: 152, bounds: [480, 560], counted: "2026-11-23"}
+  # Cut the polymerase out of annotated polyproteins (build_database.py).
+  # Bounds and counts are measured, not taken from the literature; see
+  # docs in the README.
+  extraction:
+    names: ["polyprotein", "ORF1ab", "nsp1ab", "ORF1b"]
+    refseq_only: false
+    prefer: core
+    combine: add
+    length_range: [180, 270]
+    min_motifs: 3
+    measured: {counted: "2026-11-23", refseq_records: 19, refseq_kept: 19, genbank_total: 1162, genbank_sampled: 300, full_length_aa: 1100, full_length_records: 130, full_length_with_core: 128}
   require_annotation_any: ["ORF1b", "nsp1b", "RNA-dependent RNA polymerase", "RdRp"]
   partners: []
   notes: "Translated by ribosomal frameshift as an nsp1ab polyprotein."

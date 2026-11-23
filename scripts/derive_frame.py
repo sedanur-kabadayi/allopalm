@@ -35,38 +35,39 @@ from virus_allostery.errors import PipelineError, ValidationError   # noqa: E402
 from virus_allostery.pdb_frame import (cross_check, fetch_entity,   # noqa: E402
                                        propose_frame)
 from virus_allostery.reference import organism_of                   # noqa: E402
+from virus_allostery.reference_build import is_extracted_id          # noqa: E402
 from virus_allostery.stepbase import paths_for                      # noqa: E402
 from virus_allostery.util import configure_logging, get_logger, read_fasta  # noqa: E402
 
 log = get_logger("derive_frame")
 
 
-def pick_reference_sequence(config, paths) -> "tuple[Optional[str], str]":
+def pick_reference_sequence(config, paths) -> "tuple[Optional[str], str, Optional[str]]":
     """The reference sequence to cross-check against, if one is available."""
     fasta = config.get("taxon.reference_fasta", None)
     if not fasta:
-        return None, "taxon.reference_fasta is not set"
+        return None, "taxon.reference_fasta is not set", None
     path = paths.resolve(fasta)
     if not path.exists():
-        return None, f"{path} does not exist yet (run build_database.py)"
+        return None, f"{path} does not exist yet (run build_database.py)", None
 
     records = read_fasta(path)
     accession = config.get("reference.rdrp_accession", None)
     if accession:
         for record in records:
             if record.id == accession or record.id.split(".")[0] == str(accession).split(".")[0]:
-                return record.seq, f"reference.rdrp_accession {record.id}"
-        return None, f"{accession} is not in {path.name}"
+                return record.seq, f"reference.rdrp_accession {record.id}", record.id
+        return None, f"{accession} is not in {path.name}", None
 
     species = (config.get("reference.species_string", "") or "").strip()
     if species and not species.startswith("TODO"):
         matches = [r for r in records
                    if (organism_of(r.description) or "").strip() == species]
         if len(matches) == 1:
-            return matches[0].seq, f"species_string -> {matches[0].id}"
+            return matches[0].seq, f"species_string -> {matches[0].id}", matches[0].id
         return None, (f"species_string matched {len(matches)} sequences; "
-                      "pin reference.rdrp_accession")
-    return None, "neither reference.rdrp_accession nor species_string is set"
+                      "pin reference.rdrp_accession"), None
+    return None, "neither reference.rdrp_accession nor species_string is set", None
 
 
 def write_back(path: Path, anchor: int, sanity: "tuple[int, str]") -> None:
@@ -168,9 +169,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     # ---- the cross-check, which is the point ------------------------------
     status = 0
     if config is not None:
-        sequence, how = pick_reference_sequence(config, paths)
+        sequence, how, reference_id = pick_reference_sequence(config, paths)
         print()
-        if sequence is None:
+        if sequence is not None and reference_id and is_extracted_id(reference_id):
+            print(f"  NOT cross-checked: {reference_id} is a region cut out of a "
+                  "polyprotein.")
+            print("  The structure's author numbering is for the mature chain, so the")
+            print("  +1 offset test only applies to a mature protein, and a region does")
+            print("  not start at its first residue. The numbers above are still correct")
+            print("  for the structure. Choose a sanity_check residue that falls inside")
+            print("  the region, or the run will say it is outside the reference.")
+        elif sequence is None:
             print(f"  NOT cross-checked: {how}")
             print("  The structure alone gives a number; it becomes evidence only")
             print("  once the reference sequence is checked against it.")

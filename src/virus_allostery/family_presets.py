@@ -55,6 +55,9 @@ class FamilyPreset:
     #: what NCBI held when counted: records deposited as the mature protein vs
     #: records named as a polyprotein
     ncbi_mature: Optional[Dict] = None
+    #: how to cut the polymerase out of annotated polyproteins, with the
+    #: measurements that set its bounds
+    extraction: Optional[Dict] = None
     provenance: str = ""
     warn: str = ""
     notes: str = ""
@@ -117,26 +120,55 @@ class FamilyPreset:
 
     def _polyprotein_note(self) -> str:
         m = self.ncbi_mature or {}
-        if not m:
+        x = self.extraction or {}
+        if not m and not x:
             return (
                 "This polymerase is usually part of a polyprotein. Step 002 "
                 "matches palmcores to records deposited as the mature protein; "
                 "check how many exist at your length_range before running."
             )
+        parts: List[str] = []
+        if m:
+            parts.append(
+                f"NCBI holds {m['count']:,} records deposited as the mature "
+                f"protein at length_range {m['bounds']}, against "
+                f"{m['polyprotein_named']:,} named as a polyprotein "
+                f"(counted {m['counted']}).")
+            if self.n_sotus and m["count"] < self.n_sotus:
+                parts.append(
+                    f"Those alone are at most {m['count']:,} distinct full-length "
+                    f"sequences for {self.n_sotus:,} sOTUs.")
+        if x:
+            parts.append(self._extraction_note(x))
+        else:
+            parts.append(
+                "The polyproteins are not used, because cutting the mature chain "
+                "out of them needs boundaries this pipeline does not have.")
+        return " ".join(parts)
+
+    @staticmethod
+    def _extraction_note(x: Dict) -> str:
+        meas = x.get("measured") or {}
         note = (
-            f"NCBI holds {m['count']:,} records deposited as the mature protein "
-            f"at length_range {m['bounds']}, against {m['polyprotein_named']:,} "
-            f"named as a polyprotein (counted {m['counted']}). Step 002 maps "
-            "palmcores onto the former; the polyproteins are not used, because "
-            "cutting the mature chain out of them needs boundaries this "
-            "pipeline does not have."
-        )
-        if self.n_sotus and m["count"] < self.n_sotus:
+            "taxon.polyprotein_extraction adds the polymerase cut out of "
+            f"annotated polyproteins ({x.get('prefer', 'core')}: the CDD "
+            "catalytic core domain, NOT the mature chain)")
+        if meas:
+            full = meas.get("full_length_records") or 0
+            cover = meas.get("full_length_with_core") or 0
             note += (
-                f" That is at most {m['count']:,} distinct full-length sequences "
-                f"for {self.n_sotus:,} sOTUs."
-            )
-        return note
+                f". RefSeq alone yields {meas['refseq_kept']} of "
+                f"{meas['refseq_records']} polymerases. On a GenBank sample of "
+                f"{meas['genbank_sampled']} (of {meas['genbank_total']:,}), "
+                f"{cover} of {full} near-full-length records "
+                f"(>= {meas['full_length_aa']} aa) carry the annotation "
+                f"({cover / full:.0%}) -- counted {meas['counted']}"
+                if full else ".")
+            if full and cover / full < 0.5:
+                note += (". That is low: many records of this family carry no "
+                         "domain annotation, so the annotated subset is not a "
+                         "random sample of it")
+        return note + "."
 
 
 def load_table(path=None) -> Dict[str, Dict]:

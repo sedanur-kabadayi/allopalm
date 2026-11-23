@@ -69,11 +69,27 @@ def check_record_budget(total: int, max_records: Optional[int], query: str) -> N
         )
 
 
-def fetch_protein_fasta(query: str, email: str, out_path, *,
-                        api_key: Optional[str] = None,
-                        max_sequences: Optional[int] = None,
-                        max_records: Optional[int] = None,
-                        sleep: float = 0.4) -> Dict[str, object]:
+def count_records(path, rettype: str = "fasta") -> int:
+    """How many records a fetched file holds, for either format."""
+    path = Path(path)
+    if rettype == "gp":
+        # GenPept records each end with a line holding only "//"
+        with open(path) as fh:
+            return sum(1 for line in fh if line.strip() == "//")
+    return len(read_fasta(path))
+
+
+def fetch_protein_fasta(query: str, email: str, out_path, **kwargs) -> Dict[str, object]:
+    """Fetch matching proteins as FASTA. See :func:`fetch_protein_records`."""
+    return fetch_protein_records(query, email, out_path, rettype="fasta", **kwargs)
+
+
+def fetch_protein_records(query: str, email: str, out_path, *,
+                          rettype: str = "fasta",
+                          api_key: Optional[str] = None,
+                          max_sequences: Optional[int] = None,
+                          max_records: Optional[int] = None,
+                          sleep: float = 0.4) -> Dict[str, object]:
     """Run an Entrez search and write the matching proteins as FASTA.
 
     Returns a small provenance dict: the query, how many NCBI reported, and
@@ -114,7 +130,7 @@ def fetch_protein_fasta(query: str, email: str, out_path, *,
             count = min(BATCH, wanted - start)
             for attempt in range(RETRIES):
                 try:
-                    with Entrez.efetch(db="protein", rettype="fasta", retmode="text",
+                    with Entrez.efetch(db="protein", rettype=rettype, retmode="text",
                                        retstart=start, retmax=count,
                                        webenv=search["WebEnv"],
                                        query_key=search["QueryKey"]) as handle:
@@ -131,7 +147,7 @@ def fetch_protein_fasta(query: str, email: str, out_path, *,
             log.info("  %d/%d", min(start + BATCH, wanted), wanted)
             time.sleep(sleep)
 
-    written = len(read_fasta(out_path))
+    written = count_records(out_path, rettype)
     if written != wanted:
         log.warning("asked NCBI for %d records but the file holds %d",
                     wanted, written)
@@ -167,3 +183,38 @@ def filter_by_length(path, length_range: Optional[List[int]]) -> Dict[str, int]:
     write_fasta(path, kept)
     return {"before": len(records), "after": len(kept),
             "dropped": len(records) - len(kept)}
+
+
+def sample_protein_records(query: str, email: str, *, rettype: str = "gp",
+                           per_slice: int = 100, slices: int = 3,
+                           api_key: Optional[str] = None,
+                           sleep: float = 0.4) -> "tuple[str, int]":
+    """Records drawn from evenly spaced places in a result list, and the total.
+
+    NCBI lists newest records first, so "the first 300" would be 300 recent
+    submissions. Taking ``slices`` blocks spread across the list is a cheap way
+    to see how a family's annotation varies over time without fetching it all.
+    """
+    from Bio import Entrez
+
+    if not email:
+        raise PipelineError("NCBI requires a contact address. Pass --email, or set NCBI_EMAIL.")
+    Entrez.email = email
+    if api_key:
+        Entrez.api_key = api_key
+    with Entrez.esearch(db="protein", term=query, retmax=0, usehistory="y") as handle:
+        search = Entrez.read(handle)
+    total = int(search["Count"])
+    if not total:
+        raise ValidationError(f"the NCBI query returned no records:\n  {query}")
+
+    chunks = []
+    for index in range(slices):
+        start = (total * index) // slices
+        with Entrez.efetch(db="protein", rettype=rettype, retmode="text",
+                           retstart=start, retmax=per_slice,
+                           webenv=search["WebEnv"],
+                           query_key=search["QueryKey"]) as handle:
+            chunks.append(handle.read())
+        time.sleep(sleep)
+    return "".join(chunks), total

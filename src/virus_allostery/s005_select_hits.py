@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Dict, List, Mapping, Sequence
 
 from .errors import PipelineError, ValidationError
+from .genpept import region_id
 from .search_engine import Hit, hits_from_tsv
 from .selection import SelectionCriteria, select_hits
 from .stepbase import StepPlan, StepResult, main_for
@@ -155,7 +156,7 @@ def run(config, paths) -> StepResult:
                 continue
             lo, hi = hit.region_bounds(criteria.region_margin)
             regions.append(FastaRecord(
-                id=f"{hit.target}/{lo}-{hi}",
+                id=region_id(hit.target, lo, hi),
                 description=f"{hit.annotation} [aligned region of {hit.tlen} aa record]",
                 seq=hit.region_sequence(criteria.region_margin)))
         extra_outputs.append(write_fasta(step_dir / OUT_REGIONS, regions))

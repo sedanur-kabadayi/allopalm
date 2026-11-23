@@ -248,6 +248,23 @@ def validate(config: Config) -> None:
         if not (isinstance(residue, str) and len(residue) == 1):
             e.append("reference.sanity_check.residue must be a single-letter amino acid")
 
+    # -- polyprotein extraction (optional) ---------------------------------
+    if g("taxon.polyprotein_extraction", None) is not None:
+        block = g("taxon.polyprotein_extraction")
+        if not isinstance(block, Mapping):
+            e.append("taxon.polyprotein_extraction must be a mapping")
+        else:
+            from .reference_build import ExtractionSettings
+            try:
+                settings = ExtractionSettings.from_config(config)
+                if settings is not None:
+                    _check_range(e, settings.length_range,
+                                 "taxon.polyprotein_extraction.length_range")
+            except ConfigError as exc:
+                e.append(str(exc))
+            except (TypeError, ValueError) as exc:
+                e.append(f"taxon.polyprotein_extraction is malformed: {exc}")
+
     # -- PalmDB taxonomy cross-check (optional) ---------------------------
     if g("taxon.palmdb_filter.taxonomy_tsv", None):
         from .palmdb_taxonomy import CHECK_MODES, RANKS, normalise_mode

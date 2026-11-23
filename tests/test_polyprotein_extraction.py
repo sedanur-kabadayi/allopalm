@@ -263,7 +263,7 @@ class TestRealPolyprotein(unittest.TestCase):
         regions = read_fasta(paths.step_dir(5, create=False) / "selected_regions.faa")
         self.assertEqual(len(regions), 1)
         region = regions[0]
-        self.assertEqual(region.id, "YP_009724389.1/4393-5324")
+        self.assertEqual(region.id, "YP_009724389.1_4393-5324")
         expected = read_fasta(root / "nsp12.faa")[0].seq
         self.assertEqual(len(region.seq), 932)
         self.assertEqual(region.seq, expected,
@@ -484,11 +484,14 @@ class TestPresetCounts(unittest.TestCase):
             self.assertEqual(m["counted"], "2026-11-23")
             self.assertGreater(m["polyprotein_named"], 0)
 
-    def test_hepeviridae_is_flagged_as_nearly_empty(self):
+    def test_hepeviridae_standalone_set_is_flagged_as_nearly_empty(self):
+        """4 standalone records for 153 sOTUs -- and the note now says what
+        fills the gap instead of declaring the family unrunnable."""
         from virus_allostery.family_presets import get_preset
         notes = " ".join(get_preset("Hepeviridae").warnings())
         self.assertIn("at most 4 distinct full-length sequences", notes)
-        self.assertIn("Not runnable in practice", notes)
+        self.assertIn("taxon.polyprotein_extraction", notes)
+        self.assertNotIn("Not runnable in practice", notes)
 
     def test_the_unsupported_claim_is_gone(self):
         """NCBI does not 'usually store the polyprotein' for every one of these:
