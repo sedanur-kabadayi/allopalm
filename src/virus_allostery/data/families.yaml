@@ -181,7 +181,11 @@ Caliciviridae:
     refseq_only: true
     prefer: core
     combine: add
-    length_range: [290, 330]
+    # The CDD domain (298-316 aa) is shorter than the palmcore (median 378): measured
+    # on the real run, the palmcore overhangs the domain by a median of 70 aa at its
+    # N-terminus and 4 aa (p90 16) at its C-terminus. [80, 20] covers that.
+    margin: [80, 20]
+    length_range: [380, 440]
     min_motifs: 3
     measured: {counted: "2026-11-23", refseq_records: 25, refseq_kept: 25, genbank_total: 6353, genbank_sampled: 300, full_length_aa: 1800, full_length_records: 75, full_length_with_core: 28}
   require_annotation_any: ["NS7", "3D", "RNA-dependent RNA polymerase", "RdRp", "Pro-Pol"]

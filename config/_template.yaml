@@ -74,6 +74,10 @@ taxon:
   #                                 # as the mature protein; right where they are
   #                                 # incompatible with the extracted ones
   #   length_range: [<min_aa>, <max_aa>]   # a sanity bound, not a completeness test
+  #   margin: [0, 0]                # [N-terminal, C-terminal] aa added around a
+  #                                 # domain cut. The CDD domain can be shorter than
+  #                                 # the palmcore, leaving its end with nothing to
+  #                                 # align to; measure the overhang, don't guess.
   #   min_motifs: 3                 # keep regions containing >= this many annotated
   #                                 # polymerase motif sites (A, B, C): a truncated
   #                                 # domain loses them

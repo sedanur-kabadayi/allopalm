@@ -84,6 +84,10 @@ class Extraction:
     start: int = 0
     end: int = 0
     n_candidates: int = 0
+    #: the annotated domain before any margin was added (equal to start/end
+    #: when no margin applied); kept so the audit shows what was widened
+    domain_start: int = 0
+    domain_end: int = 0
     motifs_inside: int = 0
     motifs_total: int = 0
     warnings: List[str] = field(default_factory=list)
@@ -103,7 +107,8 @@ class Extraction:
             "polyprotein_length": self.polyprotein_length, "status": self.status,
             "source_type": self.source_type, "label": self.label,
             "start": self.start or "", "end": self.end or "",
-            "length": self.length or "", "n_candidates": self.n_candidates,
+            "length": self.length or "", "domain_start": self.domain_start or "",
+            "domain_end": self.domain_end or "", "n_candidates": self.n_candidates,
             "motifs_inside": self.motifs_inside, "motifs_total": self.motifs_total,
             "warnings": "; ".join(self.warnings),
         }
@@ -209,7 +214,8 @@ def _choose(candidates: List[Feature]) -> Feature:
 
 
 def extract_polymerase(record: PolyproteinRecord, *, prefer: str = "core",
-                       mature_names: Sequence[str] = ()) -> Extraction:
+                       mature_names: Sequence[str] = (),
+                       margin: Sequence[int] = (0, 0)) -> Extraction:
     """Locate and cut the polymerase out of one record.
 
     ``prefer``:
@@ -219,6 +225,12 @@ def extract_polymerase(record: PolyproteinRecord, *, prefer: str = "core",
       ``mature_then_core``  the mature chain where annotated, else the domain.
                             Mixes two different definitions of "the polymerase"
                             in one set; the audit records which each came from.
+
+    ``margin`` is ``(n_terminal, c_terminal)`` residues added around a *domain*
+    (``Region``) cut, clamped to the polyprotein. A CDD domain is shorter than
+    the palmcore step 002 searches with, so an unwidened cut leaves the end of
+    the palmcore with nothing to align to. A mature chain is already the whole
+    protein and is never widened.
     """
     if prefer not in PREFER:
         raise ConfigError(f"prefer {prefer!r} must be one of {list(PREFER)}")
@@ -256,17 +268,29 @@ def extract_polymerase(record: PolyproteinRecord, *, prefer: str = "core",
             f"{len(record.sequence)}-aa sequence")
         return result
 
+    margin_n, margin_c = (int(margin[0]), int(margin[1])) if margin else (0, 0)
+    start, end = chosen.start, chosen.end
+    if chosen.type == "Region" and (margin_n or margin_c):
+        start = max(1, chosen.start - margin_n)
+        end = min(len(record.sequence), chosen.end + margin_c)
+        if (chosen.start - start, end - chosen.end) != (margin_n, margin_c):
+            result.warnings.append(
+                f"margin clamped by the polyprotein ends: widened by "
+                f"{chosen.start - start} / {end - chosen.end} aa instead of "
+                f"{margin_n} / {margin_c}")
+
     result.status = "ok"
     result.source_type = chosen.type
     result.label = chosen.label
-    result.start, result.end = chosen.start, chosen.end
+    result.start, result.end = start, end
+    result.domain_start, result.domain_end = chosen.start, chosen.end
     result.n_candidates = len(candidates)
-    result.sequence = record.sequence[chosen.start - 1:chosen.end]
+    result.sequence = record.sequence[start - 1:end]
 
     sites = _motif_sites(record)
     result.motifs_total = len(sites)
     result.motifs_inside = sum(1 for s in sites
-                               if s.start >= chosen.start and s.end <= chosen.end)
+                               if s.start >= start and s.end <= end)
     if sites and result.motifs_inside < len(sites):
         outside = len(sites) - result.motifs_inside
         result.warnings.append(
@@ -279,8 +303,10 @@ def extract_polymerase(record: PolyproteinRecord, *, prefer: str = "core",
 
 
 def extract_all(records: Iterable[PolyproteinRecord], *, prefer: str = "core",
-                mature_names: Sequence[str] = ()) -> List[Extraction]:
-    return [extract_polymerase(r, prefer=prefer, mature_names=mature_names)
+                mature_names: Sequence[str] = (),
+                margin: Sequence[int] = (0, 0)) -> List[Extraction]:
+    return [extract_polymerase(r, prefer=prefer, mature_names=mature_names,
+                               margin=margin)
             for r in records]
 
 

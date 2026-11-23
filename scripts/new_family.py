@@ -250,6 +250,9 @@ def render(preset, msa: str, run_name: str, year: str) -> str:
             f"    combine: {x.get('combine', 'add')}\n"
             f"    length_range: {list(x['length_range'])}\n"
             f"    min_motifs: {x.get('min_motifs', 3)}\n"
+            + (f"    margin: {list(x['margin'])}   # [N-terminal, C-terminal] aa added around the domain\n"
+               if x.get("margin") else "")
+            +
             "    max_records: 5000\n")
 
     return TEMPLATE.format(

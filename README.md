@@ -516,6 +516,21 @@ with every motif inside), so a tight length range threw away 17% of valid
 polymerases, while a truncated domain from a partial record loses its motifs.
 `length_range` is kept as a loose sanity bound.
 
+**A domain can be shorter than the palmcore, so the cut can be widened.** The
+CDD domain is the catalytic core; the palmcore (median 378 aa in Caliciviridae)
+reaches past it. On the first real Caliciviridae run, 122 of 198 palmcores
+matched a domain cut (298-316 aa), and the alignment covered a median of only
+81% of the palmcore (minimum 68%). The overhang was almost all N-terminal
+(median 70 aa; C-terminal 4 aa, p90 16), so a symmetric margin would have been
+wrong. `margin: [N, C]` adds residues around a *domain* cut, clamped at the
+polyprotein ends (a clamp is reported in the audit). A mature chain is already
+the whole protein and is never widened. The audit keeps `domain_start` and
+`domain_end`. With `margin: [80, 20]`, 136 of 199 palmcores matched a cut, the
+overhang fell to a median of 0 aa, coverage rose to a median of 99% (minimum
+82%, none below 80%), and the one palmcore that had no hit now has one. Measure
+the overhang for a new family before choosing the numbers; `length_range` must
+be raised to the widened size.
+
 How well it works, measured 2026-11-23:
 
 | family | RefSeq polyproteins | polymerases kept | GenBank near-full-length with the annotation |

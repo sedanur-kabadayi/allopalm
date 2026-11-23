@@ -41,7 +41,7 @@ COMBINE = ("add", "only")
 DEFAULT_MAX_RECORDS = 5000
 
 AUDIT_FIELDS = ["accession", "organism", "polyprotein_length", "status",
-                "source_type", "label", "start", "end", "length", "n_candidates",
+                "source_type", "label", "start", "end", "length", "domain_start", "domain_end", "n_candidates",
                 "motifs_inside", "motifs_total", "warnings", "decision"]
 
 KEPT = "kept"
@@ -62,6 +62,9 @@ class ExtractionSettings:
     #: better completeness test than a length bound -- some complete cores are
     #: simply defined shorter by a different CDD model (316-356 aa against 459)
     min_motifs: int = 0
+    #: (N-terminal, C-terminal) residues added around a domain cut so the
+    #: region can hold a palmcore; see genpept.extract_polymerase
+    margin: List[int] = field(default_factory=lambda: [0, 0])
     combine: str = "add"
     max_records: int = DEFAULT_MAX_RECORDS
 
@@ -77,6 +80,7 @@ class ExtractionSettings:
             length_range=(list(block["length_range"])
                           if block.get("length_range") else None),
             min_motifs=int(block.get("min_motifs", 0) or 0),
+            margin=list(block.get("margin") or [0, 0]),
             combine=str(block.get("combine", "add")),
             max_records=int(block.get("max_records", DEFAULT_MAX_RECORDS)),
         )
@@ -105,6 +109,12 @@ class ExtractionSettings:
             raise ConfigError("taxon.polyprotein_extraction.max_records must be positive")
         if self.min_motifs < 0:
             raise ConfigError("taxon.polyprotein_extraction.min_motifs must not be negative")
+        if (len(self.margin) != 2
+                or not all(isinstance(m, int) and not isinstance(m, bool) and m >= 0
+                           for m in self.margin)):
+            raise ConfigError(
+                "taxon.polyprotein_extraction.margin must be [n_terminal, c_terminal], "
+                f"two non-negative integers (got {self.margin!r})")
 
 
 @dataclass
@@ -149,7 +159,8 @@ def process_genpept(text: str, settings: ExtractionSettings) -> ExtractionResult
 def process_records(records: Sequence[PolyproteinRecord],
                     settings: ExtractionSettings) -> ExtractionResult:
     extractions = extract_all(records, prefer=settings.prefer,
-                              mature_names=settings.mature_names)
+                              mature_names=settings.mature_names,
+                              margin=settings.margin)
     lo, hi = (settings.length_range[:2] if settings.length_range else (None, None))
 
     decisions: List[str] = []
@@ -246,7 +257,8 @@ def coverage_report(records: Sequence[PolyproteinRecord],
     "the family lacks the annotation" from "this record is a fragment".
     """
     extractions = extract_all(records, prefer=settings.prefer,
-                              mature_names=settings.mature_names)
+                              mature_names=settings.mature_names,
+                              margin=settings.margin)
 
     def stats(rows):
         ok = [e for _, e in rows if e.ok and e.motifs_inside >= settings.min_motifs]

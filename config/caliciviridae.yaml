@@ -43,7 +43,10 @@ taxon:
       "Caliciviridae"[Organism] AND ("polyprotein"[Protein Name] OR "ORF1"[Protein Name] OR "non-structural polyprotein"[Protein Name]) AND (srcdb_refseq[Properties])
     prefer: core
     combine: add
-    length_range: [290, 330]
+    # [N-terminal, C-terminal] aa added around each domain so it can hold a palmcore.
+    # Measured: the palmcore overhangs the CDD domain by a median 70 aa (N) and 4 aa (C).
+    margin: [80, 20]
+    length_range: [380, 440]
     min_motifs: 3
     max_records: 5000
 

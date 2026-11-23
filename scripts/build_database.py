@@ -217,12 +217,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("--dry-run: nothing fetched.")
         return 0
 
-    args.email = resolve_email(args.email)
-    if not args.email:
-        parser.error(
-            "NCBI asks automated clients to identify themselves. "
-            "Pass --email, set NCBI_EMAIL, or run in a terminal to be asked."
-        )
+    needs_fetch = [j for j in jobs if not j.derived and (not j.fasta.exists() or args.force)]
+    if needs_fetch:
+        args.email = resolve_email(args.email)
+        if not args.email:
+            parser.error(
+                "NCBI asks automated clients to identify themselves. "
+                "Pass --email, set NCBI_EMAIL, or run in a terminal to be asked."
+            )
 
     records = []
     for job in (j for j in jobs if not j.derived):
