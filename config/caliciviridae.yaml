@@ -1,0 +1,125 @@
+# Caliciviridae -- scaffolded by scripts/new_family.py
+#
+# WHAT IS FILLED IN, AND HOW FAR TO TRUST IT
+#   verified from the Serratus 2021-07-01 alignments:
+#     reference.anchor_motif   GDD in 100% of 201 palmprints
+#     taxon.palmdb_filter.serratus_msa (201 sOTUs)
+#   from the literature, NOT verified -- check these against NCBI before a run:
+#     taxon.length_range, hit_selection.length_range, every partner length_range
+#     and copies, and all require_annotation_any keyword lists.
+#
+# WHAT YOU MUST STILL SUPPLY
+#   reference.structure, reference.species_string, reference.palmcore_id,
+#   reference.anchor_resnum, reference.sanity_check
+#   The config fails validation until the last two are set. That is deliberate.
+
+run_name: caliciviridae_2026
+
+taxon:
+  name: Caliciviridae
+
+  palmdb_filter:
+    # sOTU ids are read from the Serratus alignment's headers. No hand-made list.
+    serratus_msa: data/serratus/msa/Caliciviridae.fasta
+    label_sotu_tsv: data/palmdb/label_sotu.tsv
+    palmcore_fasta: data/palmdb/all_palmcore.faa
+    # Optional cross-check of those ids against PalmDB's own family labels.
+    # taxonomy_tsv: data/palmdb/u_tax.tsv
+    # taxonomy_check: warn
+
+  ncbi_query: >-
+    Caliciviridae[Organism] AND (NS7[Protein Name] OR
+    RNA-dependent RNA polymerase[Protein Name]) AND 480:560[Sequence Length]
+  reference_fasta: data/ncbi/caliciviridae_rdrp.faa
+  length_range: [290, 560]        # UNVERIFIED
+
+  # Cut the polymerase out of annotated polyproteins and add it to the
+  # reference set. What is cut is the CDD catalytic core domain, which is
+  # SHORTER than the mature chain; every record's source is in the audit.
+  # Measured 2026-11-23: RefSeq gives 25 of 25 polymerases; 28 of 75 near-full-length GenBank records carry the annotation.
+  # RefSeq only, because the unrestricted query matches 6,353 records. Drop the filter and raise max_records for more.
+  polyprotein_extraction:
+    query: >-
+      "Caliciviridae"[Organism] AND ("polyprotein"[Protein Name] OR "ORF1"[Protein Name] OR "non-structural polyprotein"[Protein Name]) AND (srcdb_refseq[Properties])
+    prefer: core
+    combine: add
+    length_range: [290, 330]
+    min_motifs: 3
+    max_records: 5000
+
+reference:
+  # ---- fill these in -------------------------------------------------------
+  structure: 8tuf               # norovirus GII.4 RdRp, 509 aa, author numbering = sequence +1
+  chain: A
+  species_string: "TODO complete organism name, matched in full"
+  palmcore_id: TODO_sOTU_ID         # which sOTU the palmcore MSA is read in
+
+  anchor_motif: GDD             # verified: GDD in 100% of 201 palmprints
+  # anchor_resnum is the residue number of the motif's FIRST character, in the
+  # same numbering as reference_fasta. Read it off your reference sequence and
+  # confirm it against the literature.
+  anchor_resnum: 342
+  # A second, independent residue. The derived frame is checked against it and
+  # the run aborts if they disagree. Do not skip it.
+  sanity_check: {resnum: 29, residue: W}
+  # If the motif occurs more than once, say which one is catalytic:
+  # anchor_occurrence: 1
+  # --------------------------------------------------------------------------
+
+complex:
+  layout: monomeric
+  core_position: last
+  partners: []   # monomeric: steps 006 and 007 build a single chain
+
+search:
+  engine: mmseqs2
+  # no database: steps 003-005 feed only partner retrieval and are
+  # skipped for a family without partners
+  sensitivity: 7.5
+  max_seqs: 1000
+  evalue: 1.0e-10
+
+hit_selection:
+  min_identity_pct: 30
+  min_query_coverage_pct: 70
+  max_evalue: 1.0e-20
+  length_range: [290, 560]        # UNVERIFIED
+  require_annotation_any: ['NS7', '3D', 'RNA-dependent RNA polymerase', 'RdRp', 'Pro-Pol']
+  exclude_annotation_any: ["partial", "hypothetical", "putative"]
+  annotation_fallback: true
+  dedupe: {by: taxid, identity_threshold: 0.98, keep: longest}
+  max_per_taxid: 1
+  min_selected: 1
+
+pockets:
+  detectors: [fpocket, p2rank]
+  consensus_min_overlap: 0.30
+  min_probability: 0.30
+  p2rank_model: alphafold
+
+conservation:
+  aligner: mafft
+  mafft_args: "--auto"
+  pairwise_aligner: biopython
+  coverage_denominator: fixed
+
+ranking:
+  # Fitted to the coronavirus run. They WILL need re-tuning for Caliciviridae.
+  min_rdrp_pct: 30
+  min_palm_pct: 12
+  min_avg_conservation: 80
+  max_gap: 8
+  weights: {avg_rdrp: 1, avg_palm: 2, avg_cons: 1}
+
+frustration:
+  csv: data/frustration/caliciviridae_palmcore.csv
+  min_identity_pct: 90
+  min_highly_frustrated_pct: 50
+  min_coverage_pct: 50
+  flag_universal: true
+  index_direction: lower_is_more_frustrated
+
+external:
+  colabfold: {mode: submit}
+  fpocket: {mode: run}
+  p2rank: {mode: run}
