@@ -16,6 +16,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, List
 
+import numpy as np
+
 from .errors import PipelineError, ValidationError
 from .stepbase import StepPlan, StepResult, main_for
 from .steps import step_by_number
@@ -46,8 +48,39 @@ def plan(config, paths) -> StepPlan:
     )
 
 
-def _mean(values: List[float]) -> float:
-    return sum(values) / len(values) if values else 0.0
+def _mean(values: List[float]):
+    """Mean as a numpy float, deliberately.
+
+    This is not gratuitous. ``round()`` on a numpy float64 and on a Python
+    float disagree on exact .X5 boundaries: both hold the same bits, but
+    Python rounds the true decimal value (94.5499999... -> 94.5) while numpy
+    multiplies by ten, rounds half-to-even and divides (-> 94.6). The original
+    step 012 used ``np.mean``, and one cell of the coronavirus result sits on
+    such a boundary -- avg_cons for D_574-D_588. Keeping np.mean keeps that
+    cell at the value the published run has.
+
+    Python's answer is arguably the more correct one. Changing it is a
+    decision about the data, not a refactor, so it is not made here.
+    """
+    return np.mean(values) if values else np.float64(0.0)
+
+
+def _resnum(row: Dict) -> int:
+    """Residue number, from the column or from the ``D_683`` label.
+
+    Tables written before step 011 carried an explicit ``resnum`` only have
+    the label, and the regression fixture is one of them.
+    """
+    if row.get("resnum") not in (None, ""):
+        return int(row["resnum"])
+    label = str(row.get("rdrp_residue", ""))
+    tail = label.split("_")[-1]
+    if not tail.lstrip("-").isdigit():
+        raise ValidationError(
+            f"cannot read a residue number from {label!r}; expected a column "
+            "'resnum' or a label like 'D_683'"
+        )
+    return int(tail)
 
 
 def filter_residues(rows: List[Dict], *, min_rdrp_pct: float, min_palm_pct: float,
@@ -71,11 +104,11 @@ def cluster_residues(rows: List[Dict], max_gap: int) -> List[List[Dict]]:
     """Residues within ``max_gap`` of each other belong to the same region."""
     if not rows:
         return []
-    ordered = sorted(rows, key=lambda r: int(r["resnum"]))
+    ordered = sorted(rows, key=_resnum)
     clusters: List[List[Dict]] = []
     current = [ordered[0]]
     for row in ordered[1:]:
-        if int(row["resnum"]) - int(current[-1]["resnum"]) <= max_gap:
+        if _resnum(row) - _resnum(current[-1]) <= max_gap:
             current.append(row)
         else:
             clusters.append(current)
@@ -85,7 +118,7 @@ def cluster_residues(rows: List[Dict], max_gap: int) -> List[List[Dict]]:
 
 
 def score_cluster(cluster: List[Dict], weights: Dict[str, float]) -> Dict:
-    resnums = [int(r["resnum"]) for r in cluster]
+    resnums = [_resnum(r) for r in cluster]
     values = {
         "avg_rdrp": _mean([float(r["rdrp_pocket_pct"]) for r in cluster]),
         "avg_palm": _mean([float(r["palmcore_pocket_pct"]) for r in cluster]),

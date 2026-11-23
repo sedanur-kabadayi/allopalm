@@ -386,32 +386,44 @@ suite runs in well under a second on a ten-sequence fixture set.
 | `test_config.py` | defaults, validation, step skipping |
 | `test_driver_resume.py` | `--resume`, `--force`, cache invalidation and its cascade |
 | `test_regression_mini.py` | steps 010→013 end to end on the fixtures |
-| `test_regression_coronavirus.py` | the real seven regions — **skipped until the fixture exists** |
+| `test_regression_coronavirus.py` | the real run — **tiered**, see below |
 
-### Activating the coronavirus regression test
+### The coronavirus regression test
 
-This is the test that answers "did the refactor change a result?". It needs the
-cached intermediates of the existing run, which were never committed alongside
-the twelve scripts:
+This is the test that answers "did the refactor change a result?". Not all of
+the original run's intermediates are still on disk, so it runs in tiers and
+each one activates as soon as its inputs exist.
+
+| tier | checks | needs |
+|---|---|---|
+| 1 | step 012 reproduces the seven ranked regions | `consensus_pocket_residues.csv`, `expected_regions.csv` |
+| 1b | the numbering frame on the real reference sequence | the step 002 mapping table |
+| 2 | steps 010→012 end to end | the pocket CSVs, residue mapping, both MSAs |
+| 3 | step 013 and the universal columns | the FrustraAI CSV |
+
+Tiers 1 and 1b are active. Build the fixture with:
 
 ```bash
-python scripts/make_regression_fixture.py \
-    --config config/coronaviridae.yaml \
-    --mapping palmcore_rdrp_mapping.xlsx \
-    --fpocket fpocket_rdrp_residues.csv \
-    --fpocket-palmcore fpocket_palmcore_residues.csv \
-    --p2rank p2rank_rdrp_residues.csv \
-    --p2rank-palmcore p2rank_palmcore_residues.csv \
-    --residue-mapping residue_mapping.csv \
-    --rdrp-msa rdrp_39_msa.fasta \
-    --palmcore-msa palmcore_72_msa.fasta \
-    --expected pocket_region_ranking_filtered.csv \
-    --frustration output_all_palmcore.csv
-
-python -m unittest tests.test_regression_coronavirus
+python scripts/make_regression_fixture.py --config config/coronaviridae.yaml \
+    --conserved consensus_pocket_residues.csv \
+    --expected  pocket_region_ranking_filtered.csv \
+    --mapping   corona_core_72_final.csv
 ```
 
-Until then it skips with a message saying what is missing.
+`--help` lists what each further tier needs. The script accepts several column
+spellings for the mapping table (`palmdb_sotu_id` or `sotu_id`,
+`matched_description` or `annotation`) and says which it renamed.
+
+**The fixture directory is gitignored.** `tests/data/coronavirus/` holds
+unpublished research results and this repository is public, so nothing in it is
+committed. Rebuild it locally from the command above.
+
+Tier 2 needs files that do not currently exist anywhere on disk: the per-model
+fpocket and P2Rank residue CSVs, `residue_mapping.csv`, and the 72-sequence
+palmcore and 39-sequence polymerase MSAs. The MSAs that are around
+(`corona_palmprints.msa`, `unique_full_rdrp.msa`) hold 88 and 35 sequences, so
+they are from earlier iterations and would not reproduce the published
+percentages.
 
 ---
 
@@ -426,6 +438,30 @@ The selection rules, thresholds and arithmetic of steps 001, 002, 003, 008,
 010, 011 and 012 are unchanged — they now read their values from the config
 instead of from literals. `config/coronaviridae.yaml` carries the values that
 were in the code, so the coronavirus run is the same run.
+
+Verified, not assumed: fed the original `consensus_pocket_residues.csv` (308
+residues), step 012 reproduces all seven ranked regions — same ranges, same
+order, same ranks, same residue lists, and every numeric column identical. See
+tier 1 of the regression test.
+
+Two things that fell out of doing that:
+
+**`np.mean` is load-bearing and must stay.** `round()` disagrees between a
+numpy float64 and a plain Python float on exact `.X5` boundaries: both hold the
+same bits, but Python rounds the true decimal value (`94.5499999…` → 94.5)
+while numpy multiplies by ten, rounds half-to-even and divides (→ 94.6). One
+cell of the published result sits on such a boundary — `avg_cons` for
+`D_574-D_588`. The original used `np.mean`, so step 012 still does, and a test
+pins the value. Python's answer is arguably the more correct one; changing it
+is a decision about the data rather than a refactor, so it has not been made.
+
+**The committed step 012 cannot have produced the results file on disk.** It
+builds `amino_acids` with `"".join(...)` → `KPGGSGDATTANSI`, but
+`pocket_region_ranking_filtered.csv` holds `K P G G S G D A T T A N S I`, which
+aligns letter-for-letter with the space-separated `residues` column. The
+committed behaviour is kept, and the test compares that one column on content
+and order rather than spacing. If the spaced form is the one you want, it is a
+one-character change.
 
 One exception worth knowing: the Entrez query in `002. RdRp` used
 `800:1100[Sequence Length]`, while the brief's example config said
@@ -471,11 +507,17 @@ recorded here so they are not "fixed" later by mistake:
 - **The `N_PALM = 72` denominator in `011` is a choice, not an error.** See
   `conservation.coverage_denominator` above. The default preserves it.
 
-### Still open
+### The numbering frame, checked against the real data
 
 `reference.anchor_resnum` and `reference.sanity_check.resnum` must be expressed
-in the same numbering as the sequence stored in the mapping table — for
-coronaviruses, nsp12 numbering, which is what SDD@759 and D618 are. If a
-polyprotein is ever supplied where an nsp12 is expected, the frame will be
-wrong by the nsp12 start offset; the sanity check is what catches that, which
-is why it is mandatory.
+in the same numbering as the sequence stored in the mapping table. For the
+coronavirus run they are, and this is now confirmed rather than assumed:
+`YP_009725307.1` is 932 aa, `SDD` occurs exactly once at position 759, residue
+618 is `D`, and the frame therefore derives to offset `+1`. Tier 1b of the
+regression test asserts all of it, including that `"coronavirus 2"` fails to
+resolve against the real 39-sequence set.
+
+If a polyprotein is ever supplied where an nsp12 is expected, the frame will be
+wrong by the nsp12 start offset — in ORF1ab numbering the same motif sits near
+4852 rather than 759. The sanity check catches exactly that, which is why it is
+mandatory, and a test feeds it the wrong anchor to prove it does.

@@ -13,3 +13,6 @@ venv/
 
 # os
 .DS_Store
+
+# real run data: research results, kept out of the public repo
+/tests/data/coronavirus/
