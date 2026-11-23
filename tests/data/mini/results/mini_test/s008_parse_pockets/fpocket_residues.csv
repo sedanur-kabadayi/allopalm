@@ -1,0 +1,13 @@
+model_set,model_id,pdb,pocket,n_residues,residues
+complex,YP_TEST001.1,YP_TEST001.1_unrelaxed_rank_001_model_1,1,10,D_20_SER D_21_SER D_22_ASP D_23_ASP D_24_ALA D_25_PRO D_26_LYS D_29_ASN D_30_VAL D_31_GLU
+complex,YP_TEST001.1,YP_TEST001.1_unrelaxed_rank_001_model_1,2,6,D_6_ILE D_7_ALA D_8_LYS D_9_GLN D_10_ARG D_11_GLN
+complex,YP_TEST002.1,YP_TEST002.1_unrelaxed_rank_001_model_1,1,10,D_20_SER D_21_SER D_22_ASP D_23_ASP D_24_ALA D_25_PRO D_26_LYS D_29_ASN D_30_VAL D_31_GLU
+complex,YP_TEST002.1,YP_TEST002.1_unrelaxed_rank_001_model_1,2,6,D_6_ILE D_7_ALA D_8_LYS D_9_GLU D_10_ARG D_11_GLN
+complex,YP_TEST003.1,YP_TEST003.1_unrelaxed_rank_001_model_1,1,10,D_20_SER D_21_SER D_22_ASP D_23_ASP D_24_SER D_25_PRO D_26_LYS D_29_ASN D_30_VAL D_31_GLU
+complex,YP_TEST003.1,YP_TEST003.1_unrelaxed_rank_001_model_1,2,6,D_6_ILE D_7_ALA D_8_LYS D_9_GLN D_10_ARG D_11_GLN
+palmcore,u001,u001_unrelaxed_rank_001_model_1,1,9,A_13_SER A_16_SER A_17_SER A_18_ASP A_19_ASP A_20_ALA A_21_PRO A_22_LYS A_26_VAL
+palmcore,u001,u001_unrelaxed_rank_001_model_1,2,4,A_3_ALA A_4_LYS A_5_GLN A_6_ARG
+palmcore,u002,u002_unrelaxed_rank_001_model_1,1,9,A_13_SER A_16_SER A_17_SER A_18_ASP A_19_ASP A_20_ALA A_21_PRO A_22_LYS A_26_VAL
+palmcore,u002,u002_unrelaxed_rank_001_model_1,2,4,A_3_ALA A_4_LYS A_5_GLN A_6_ARG
+palmcore,u003,u003_unrelaxed_rank_001_model_1,1,9,A_13_SER A_16_SER A_17_SER A_18_ASP A_19_ASP A_20_ALA A_21_PRO A_22_LYS A_26_VAL
+palmcore,u003,u003_unrelaxed_rank_001_model_1,2,4,A_3_ALA A_4_LYS A_5_GLN A_6_ARG

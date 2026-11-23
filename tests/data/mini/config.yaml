@@ -1,0 +1,90 @@
+# Fixture config: 10 palmcore sequences, 3 polymerases, one synthetic pocket set.
+# Small enough that the tests run in seconds.
+run_name: mini_test
+
+taxon:
+  name: Testviridae
+  palmdb_filter:
+    sotu_ids_file: inputs/sotu_ids.txt
+    label_sotu_tsv: inputs/label_sotu.tsv
+    palmcore_fasta: inputs/all_palmcore.faa
+  ncbi_query: "Testviridae[Organism]"
+  reference_fasta: inputs/reference.faa
+  length_range: [30, 50]
+
+reference:
+  structure: 0TST
+  chain: A
+  species_string: "Test virus alpha"
+  rdrp_accession: YP_TEST001.1
+  palmcore_id: u001
+  anchor_motif: SDD
+  anchor_resnum: 21
+  sanity_check: {resnum: 5, residue: Y}
+
+complex:
+  layout: same_polyprotein
+  core_position: last
+  partners:
+    - name: cofactor_a
+      copies: 1
+      retrieval: mmseqs2
+      query_fasta: inputs/cofactor_a.faa
+      length_range: [5, 40]
+    - name: cofactor_b
+      copies: 2
+      retrieval: mmseqs2
+      query_fasta: inputs/cofactor_b.faa
+      length_range: [5, 40]
+
+search:
+  engine: mmseqs2
+  database: inputs/testdb
+  sensitivity: 7.5
+  max_seqs: 100
+  evalue: 1.0e-5
+
+hit_selection:
+  min_identity_pct: 30
+  min_query_coverage_pct: 70
+  max_evalue: 1.0e-10
+  length_range: [30, 50]
+  require_annotation_any: ["RNA-dependent RNA polymerase"]
+  exclude_annotation_any: ["partial"]
+  dedupe: {by: taxid, identity_threshold: 0.98, keep: longest}
+  max_per_taxid: 1
+  min_selected: 1
+
+pockets:
+  detectors: [fpocket, p2rank]
+  consensus_min_overlap: 0.30
+  min_probability: 0.30
+  p2rank_model: alphafold
+
+conservation:
+  aligner: mafft
+  mafft_args: "--auto"
+  pairwise_aligner: biopython
+  coverage_denominator: fixed
+
+ranking:
+  min_rdrp_pct: 30
+  min_palm_pct: 12
+  min_avg_conservation: 80
+  max_gap: 8
+  weights: {avg_rdrp: 1, avg_palm: 2, avg_cons: 1}
+
+frustration:
+  csv: frustration.csv
+  # 85 rather than 90 so the identity-tracking column (88.9% identity over the
+  # 9 sequences that cover it) is exercised as a hit.
+  min_identity_pct: 85
+  min_highly_frustrated_pct: 50
+  min_coverage_pct: 50
+  flag_universal: true
+  index_direction: lower_is_more_frustrated
+
+external:
+  colabfold: {mode: submit}
+  fpocket: {mode: run}
+  p2rank: {mode: run}
