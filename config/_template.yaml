@@ -21,12 +21,25 @@ taxon:
 
   palmdb_filter:
     # One sOTU id per line: which PalmDB operational taxonomic units are this
-    # family. Curate from the Serratus tree for the family.
+    # family. The coronavirus list was taken from the Serratus tree at
+    # https://serratus.io/trees. This is the one genuinely manual step.
     sotu_ids_file: data/taxon/<family>_sotu_ids.txt
     # PalmDB release files. Shared across families.
     label_sotu_tsv: data/palmdb/label_sotu.tsv
     palmcore_fasta: data/palmdb/all_palmcore.faa
     palmdb_url: https://s3.amazonaws.com/palm.db/palmdb.current.tar.gz
+
+    # Optional: cross-check the id list against PalmDB's family labels
+    # (u_tax.tsv). A CHECK, not a selector -- a family label gives a pool about
+    # an order of magnitude larger than a tree-based list, and for
+    # Serratus-derived palmprints the label is predicted from a 40%-identity
+    # consensus. It flags ids PalmDB labels as a DIFFERENT family (a mistyped
+    # id, or a list built for the wrong family). Ids with no label, or not in
+    # the file, are reported but are not findings.
+    # taxonomy_tsv: data/palmdb/u_tax.tsv
+    # taxonomy_check: warn          # warn | error | off  (quote "off" is not needed)
+    # taxonomy_rank: family         # phylum|class|order|family|genus|species
+    # expected_taxon: <Family>      # defaults to taxon.name
 
   # Entrez query used by scripts/build_database.py. The protein name differs
   # per family: nsp12 / NS5 / 3D polymerase / PB1.

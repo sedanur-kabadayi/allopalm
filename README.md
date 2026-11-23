@@ -190,8 +190,36 @@ cat palmcore/*.palmcore.faa > all_palmcore.faa
 ```
 
 You also need `label_sotu.tsv` from the same release and a one-per-line list of
-the sOTU ids for your family, curated from the Serratus tree
-(`taxon.palmdb_filter.sotu_ids_file`).
+the sOTU ids for your family (`taxon.palmdb_filter.sotu_ids_file`). The
+coronavirus list was taken from the Serratus tree at
+<https://serratus.io/trees>; that selection stays a manual step.
+
+**Checking the list.** PalmDB's `u_tax.tsv` labels each unique palmprint with
+its phylum through species. It is useful as a *check* on your list and not as a
+way to build one: a family label gives a pool roughly an order of magnitude
+larger than a tree-based list (1,021 palmprints labelled Coronaviridae against
+81 chosen from the tree), and for Serratus-derived palmprints the label is
+predicted from a 40%-identity consensus rather than taken from NCBI.
+
+```bash
+python scripts/check_sotus.py --ids serratus_81_summary_1.csv \
+    --column palmdb_sotu_id --taxonomy u_tax.tsv --expected Coronaviridae
+```
+
+Each id lands in one of four buckets: `agree`, `conflict` (PalmDB labels it as
+a different taxon — a mistyped id or a list built for the wrong family),
+`unlabelled` (PalmDB knows it but has no label at that rank) or `not_found`
+(not in this taxonomy file, usually a release mismatch). Only `conflict` is a
+finding, and the script exits 1 when there is one. On the real coronavirus
+list: 70 agree, 11 unlabelled, 0 conflict.
+
+Set `taxon.palmdb_filter.taxonomy_tsv` and the same check runs inside step 001,
+writing `sotu_taxonomy_check.tsv`; `taxonomy_check: error` makes a conflict
+abort the run instead of warning. `u_tax.tsv` is published in the
+[PalmDB repository](https://github.com/rcedgar/palmdb) for the 2021-03-14
+release. I have not confirmed that the current S3 tarball ships it, and the
+check matches by id, so a file from a different release than your ids will
+report most of them as `not_found`.
 
 **The search database** (steps 002, 004, 006) — built once per family:
 
@@ -384,6 +412,7 @@ suite runs in well under a second on a ten-sequence fixture set.
 | `test_msa_gaps.py` | gaps as missing data, coverage denominators, no pseudocount |
 | `test_frustration.py` | class-mapping verification, sequence validation, the identity split |
 | `test_config.py` | defaults, validation, step skipping |
+| `test_palmdb_taxonomy.py` | the PalmDB cross-check: four buckets, step 001 integration, the script |
 | `test_driver_resume.py` | `--resume`, `--force`, cache invalidation and its cascade |
 | `test_regression_mini.py` | steps 010→013 end to end on the fixtures |
 | `test_regression_coronavirus.py` | the real run — **tiered**, see below |

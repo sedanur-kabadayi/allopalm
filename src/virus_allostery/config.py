@@ -243,6 +243,18 @@ def validate(config: Config) -> None:
         if not (isinstance(residue, str) and len(residue) == 1):
             e.append("reference.sanity_check.residue must be a single-letter amino acid")
 
+    # -- PalmDB taxonomy cross-check (optional) ---------------------------
+    if g("taxon.palmdb_filter.taxonomy_tsv", None):
+        from .palmdb_taxonomy import CHECK_MODES, RANKS, normalise_mode
+        check_mode = normalise_mode(g("taxon.palmdb_filter.taxonomy_check", "warn"))
+        if check_mode not in CHECK_MODES:
+            e.append(f"taxon.palmdb_filter.taxonomy_check {check_mode!r} must be "
+                     f"one of {sorted(CHECK_MODES)}")
+        check_rank = g("taxon.palmdb_filter.taxonomy_rank", "family")
+        if check_rank not in RANKS:
+            e.append(f"taxon.palmdb_filter.taxonomy_rank {check_rank!r} must be "
+                     f"one of {list(RANKS)}")
+
     # -- complex / partners ------------------------------------------------
     layout = g("complex.layout", "same_polyprotein")
     if layout not in VALID_LAYOUTS:

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Dict, List
 
 from .errors import PipelineError, ValidationError
+from .palmdb_taxonomy import check_ids, load_taxonomy, normalise_mode
 from .stepbase import StepPlan, StepResult, main_for
 from .steps import step_by_number
 from .util import (FastaRecord, get_logger, read_fasta, write_fasta, write_table)
@@ -22,6 +23,24 @@ log = get_logger(SPEC.module)
 
 OUT_FASTA = "palmcore.faa"
 OUT_MAP = "sotu_representatives.tsv"
+OUT_CHECK = "sotu_taxonomy_check.tsv"
+
+
+def _taxonomy_settings(config, paths):
+    """The optional PalmDB cross-check, or None when it is not configured."""
+    tsv = config.get("taxon.palmdb_filter.taxonomy_tsv", None)
+    if not tsv:
+        return None
+    mode = normalise_mode(config.get("taxon.palmdb_filter.taxonomy_check", "warn"))
+    if mode == "off":
+        return None
+    return {
+        "path": paths.resolve(tsv),
+        "mode": mode,
+        "rank": str(config.get("taxon.palmdb_filter.taxonomy_rank", "family")),
+        "expected": str(config.get("taxon.palmdb_filter.expected_taxon",
+                                   config.get("taxon.name"))),
+    }
 
 
 def _inputs(config, paths) -> Dict[str, Path]:
@@ -35,15 +54,19 @@ def _inputs(config, paths) -> Dict[str, Path]:
 def plan(config, paths) -> StepPlan:
     step_dir = paths.step_dir(SPEC.number, create=False)
     inputs = _inputs(config, paths)
-    return StepPlan(
-        inputs=list(inputs.values()),
-        outputs=[step_dir / OUT_FASTA, step_dir / OUT_MAP],
-        parameters={
-            "taxon": config.get("taxon.name"),
-            "sotu_ids_file": paths.rel(inputs["sotu_ids"]),
-            "representative_rule": "first occurrence in label_sotu.tsv",
-        },
-    )
+    tax = _taxonomy_settings(config, paths)
+    outputs = [step_dir / OUT_FASTA, step_dir / OUT_MAP]
+    parameters = {
+        "taxon": config.get("taxon.name"),
+        "sotu_ids_file": paths.rel(inputs["sotu_ids"]),
+        "representative_rule": "first occurrence in label_sotu.tsv",
+    }
+    in_files = list(inputs.values())
+    if tax:
+        in_files.append(tax["path"])
+        outputs.append(step_dir / OUT_CHECK)
+        parameters["taxonomy_check"] = {k: v for k, v in tax.items() if k != "path"}
+    return StepPlan(inputs=in_files, outputs=outputs, parameters=parameters)
 
 
 def run(config, paths) -> StepResult:
@@ -65,6 +88,29 @@ def run(config, paths) -> StepResult:
     if not target_sotus:
         raise ValidationError(f"{inputs['sotu_ids']} lists no sOTU ids")
     log.info("target sOTUs: %d", len(target_sotus))
+
+    check_outputs: List[Path] = []
+    check_counts: Dict[str, int] = {}
+    tax = _taxonomy_settings(config, paths)
+    if tax:
+        check = check_ids(sorted(target_sotus), load_taxonomy(tax["path"], rank=tax["rank"]),
+                          expected=tax["expected"], rank=tax["rank"])
+        for line in check.summary_lines():
+            log.info("%s", line)
+        check_outputs.append(write_table(
+            step_dir / OUT_CHECK, check.rows(),
+            fieldnames=["id", "status", f"palmdb_{tax['rank']}"]))
+        check_counts = {f"taxonomy_{k}": v for k, v in check.counts().items()}
+        if check.conflicts:
+            message = (f"{len(check.conflicts)} of {len(target_sotus)} listed sOTU(s) "
+                       f"are labelled by PalmDB as a different {tax['rank']} from "
+                       f"{tax['expected']!r}: " + ", ".join(check.conflicts[:8]))
+            if tax["mode"] == "error":
+                raise ValidationError(
+                    message + f"\n  See {check_outputs[0]}. Fix the id list, or set "
+                    "taxon.palmdb_filter.taxonomy_check to 'warn' if PalmDB's "
+                    "predicted label is the one that is wrong.")
+            log.warning("%s (see %s)", message, OUT_CHECK)
 
     # one representative SRA run per sOTU, first occurrence wins
     sotu_to_sra: Dict[str, str] = {}
@@ -129,9 +175,10 @@ def run(config, paths) -> StepResult:
 
     return StepResult(
         inputs=list(inputs.values()),
-        outputs=[fasta_path, map_path],
+        outputs=[fasta_path, map_path, *check_outputs],
         parameters={"taxon": config.get("taxon.name")},
         counts={
+            **check_counts,
             "target_sotus": len(target_sotus),
             "sotus_with_representative": len(sotu_to_sra),
             "sotus_missing_from_label_map": len(missing),

@@ -14,12 +14,21 @@ taxon:
   name: Coronaviridae
 
   palmdb_filter:
-    # Curated from the Serratus Coronaviridae phylogenetic tree (81 sOTUs; 9 of
-    # them are absent from label_sotu.tsv, which is why the run has 72).
+    # The 81 sOTU ids were taken from the Serratus tree at
+    # https://serratus.io/trees (9 of them are absent from label_sotu.tsv,
+    # which is why the run has 72).
     sotu_ids_file: data/taxon/coronaviridae_sotu_ids.txt
     label_sotu_tsv: data/palmdb/label_sotu.tsv
     palmcore_fasta: data/palmdb/all_palmcore.faa
     palmdb_url: https://s3.amazonaws.com/palm.db/palmdb.current.tar.gz
+
+    # Optional cross-check of the id list against PalmDB's own family labels
+    # (u_tax.tsv). Not a selector: it only flags ids PalmDB labels as a
+    # different family. On the real 81: 70 agree, 11 unlabelled, 0 conflict.
+    # taxonomy_tsv: data/palmdb/u_tax.tsv
+    # taxonomy_check: warn          # warn | error | off
+    # taxonomy_rank: family
+    # expected_taxon: Coronaviridae # defaults to taxon.name
 
   # Used by scripts/build_database.py to fetch the reference set.
   ncbi_query: >-
