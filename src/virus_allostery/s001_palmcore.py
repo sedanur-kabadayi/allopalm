@@ -57,6 +57,30 @@ def _id_source(config, paths) -> "tuple[Path, str]":
     return paths.resolve(config.require("taxon.palmdb_filter.sotu_ids_file")), "sotu_ids_file"
 
 
+def listed_sotus(config, paths) -> List[str]:
+    """The sOTU ids the family is defined by, in file order."""
+    source_path, source_kind = _id_source(config, paths)
+    if source_kind == "serratus_msa":
+        return read_clade_ids(source_path)
+    return [line.strip() for line in source_path.read_text().splitlines()
+            if line.strip() and not line.startswith("#")]
+
+
+def first_occurrence(label_sotu_path, targets) -> Dict[str, str]:
+    """sOTU -> its representative source id: the first one in ``label_sotu.tsv``."""
+    targets = set(targets)
+    sotu_to_sra: Dict[str, str] = {}
+    with open(label_sotu_path) as fh:
+        for line in fh:
+            parts = line.split()
+            if len(parts) != 2:
+                continue
+            sra_id, sotu_id = parts
+            if sotu_id in targets and sotu_id not in sotu_to_sra:
+                sotu_to_sra[sotu_id] = sra_id
+    return sotu_to_sra
+
+
 def _inputs(config, paths) -> Dict[str, Path]:
     return {
         "sotu_ids": _id_source(config, paths)[0],
@@ -92,17 +116,15 @@ def run(config, paths) -> StepResult:
         if not path.exists():
             raise PipelineError(
                 f"s001 input missing ({name}): {path}\n"
-                "  PalmDB inputs are fetched once; see README section "
-                "'Preparing inputs'."
+                "  PalmDB inputs are fetched once: scripts/fetch_palmdb.py "
+                "(label_sotu.tsv, and --palmcores for the sequences); see the "
+                "README section 'Preparing inputs'."
             )
 
     source_path, source_kind = _id_source(config, paths)
+    listed = listed_sotus(config, paths)
     if source_kind == "serratus_msa":
-        listed = read_clade_ids(source_path)
         log.info("sOTU ids read from the Serratus alignment %s", source_path.name)
-    else:
-        listed = [line.strip() for line in source_path.read_text().splitlines()
-                  if line.strip() and not line.startswith("#")]
     target_sotus = set(listed)
     if len(listed) != len(target_sotus):
         log.warning("%d duplicate id(s) in %s", len(listed) - len(target_sotus),
@@ -135,15 +157,7 @@ def run(config, paths) -> StepResult:
             log.warning("%s (see %s)", message, OUT_CHECK)
 
     # one representative SRA run per sOTU, first occurrence wins
-    sotu_to_sra: Dict[str, str] = {}
-    with open(inputs["label_sotu"]) as fh:
-        for line in fh:
-            parts = line.split()
-            if len(parts) != 2:
-                continue
-            sra_id, sotu_id = parts
-            if sotu_id in target_sotus and sotu_id not in sotu_to_sra:
-                sotu_to_sra[sotu_id] = sra_id
+    sotu_to_sra = first_occurrence(inputs["label_sotu"], target_sotus)
 
     missing = sorted(target_sotus - set(sotu_to_sra))
     if missing:

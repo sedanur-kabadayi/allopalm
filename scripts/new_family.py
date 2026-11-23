@@ -65,7 +65,8 @@ taxon:
     # sOTU ids are read from the Serratus alignment's headers. No hand-made list.
     serratus_msa: {msa}
     label_sotu_tsv: data/palmdb/label_sotu.tsv
-    palmcore_fasta: data/palmdb/all_palmcore.faa
+    # Written by: python scripts/fetch_palmdb.py --palmcores --config <this file>
+    palmcore_fasta: data/palmdb/palmcore_{slug}.faa
     # Optional cross-check of those ids against PalmDB's own family labels.
     # taxonomy_tsv: data/palmdb/u_tax.tsv
     # taxonomy_check: warn
