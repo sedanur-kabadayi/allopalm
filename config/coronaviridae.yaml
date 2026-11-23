@@ -1,0 +1,173 @@
+# Coronaviridae: the values the twelve original steps had hardcoded.
+#
+# Every number here was read out of the original scripts.  Where the brief and
+# the code disagreed, the code won and the difference is noted inline.
+#
+#   python run_pipeline.py --config config/coronaviridae.yaml
+
+run_name: coronaviridae_2026
+
+# --------------------------------------------------------------------------
+# taxon
+# --------------------------------------------------------------------------
+taxon:
+  name: Coronaviridae
+
+  palmdb_filter:
+    # Curated from the Serratus Coronaviridae phylogenetic tree (81 sOTUs; 9 of
+    # them are absent from label_sotu.tsv, which is why the run has 72).
+    sotu_ids_file: data/taxon/coronaviridae_sotu_ids.txt
+    label_sotu_tsv: data/palmdb/label_sotu.tsv
+    palmcore_fasta: data/palmdb/all_palmcore.faa
+    palmdb_url: https://s3.amazonaws.com/palm.db/palmdb.current.tar.gz
+
+  # Used by scripts/build_database.py to fetch the reference set.
+  ncbi_query: >-
+    Coronaviridae[Organism] AND (nsp12[Protein Name] OR
+    RNA-dependent RNA polymerase[Protein Name]) AND 800:1100[Sequence Length]
+
+  # The full-length polymerases step 002 searches against.
+  reference_fasta: data/ncbi/coronaviridae_rdrp.faa
+
+  # NOTE: the brief says [800, 1000]; the Entrez query in `002. RdRp` said
+  # 800:1100. Keeping 1100 so this config reproduces the existing run.
+  length_range: [800, 1100]
+
+  # Only used to colour the human-facing spreadsheet. Was get_genus() in 002.
+  genus_patterns:
+    Alpha: [alphacoronavirus, nl63, 229e, hku2, hku8, porcine epidemic, pedv,
+            wencheng, bat coronavirus hku]
+    Beta: [betacoronavirus, sars, mers, oc43, hku1, hku4, hku5, hku9,
+           murine hepatitis, england 1, rousettus, tylonycteris, pipistrellus]
+    Gamma: [gammacoronavirus, turkey coronavirus, infectious bronchitis]
+    Delta: [deltacoronavirus, duck-dominant, pigeon-dominant,
+            porcine deltacoronavirus]
+    _default: Unknown
+  genus_colours:
+    Alpha: DDEEFF
+    Beta: FFE0CC
+    Gamma: DDFFDD
+    Delta: F0DDFF
+    Unknown: EEEEEE
+
+# --------------------------------------------------------------------------
+# reference structure and numbering frame
+# --------------------------------------------------------------------------
+reference:
+  structure: 6M71
+  chain: A
+
+  # Matched in full against the organism in the FASTA header. A substring match
+  # would also hit "Human coronavirus 229E" and shift every residue number.
+  species_string: "Severe acute respiratory syndrome coronavirus 2"
+  rdrp_accession: YP_009725307.1      # SARS-CoV-2 nsp12; was REF_MID in 011
+  palmcore_id: u944                   # was REF_SOTU in 011
+
+  # offset = anchor_resnum - index_of_anchor_motif, then checked below.
+  anchor_motif: SDD
+  anchor_resnum: 759
+  sanity_check: {resnum: 618, residue: D}
+
+# --------------------------------------------------------------------------
+# complex architecture
+# --------------------------------------------------------------------------
+complex:
+  # nsp7 and nsp8 are cleaved from the same polyprotein as nsp12.
+  layout: same_polyprotein
+  core_position: last                 # nsp7 : nsp8 : nsp8 : nsp12  -> core is chain D
+
+  partners:
+    - name: nsp7
+      copies: 1
+      retrieval: mmseqs2
+      query_fasta: data/queries/coronaviridae_nsp7.faa
+      length_range: [70, 100]
+      require_annotation_any: ["nsp7", "non-structural protein 7"]
+    - name: nsp8
+      copies: 2
+      retrieval: mmseqs2
+      query_fasta: data/queries/coronaviridae_nsp8.faa
+      length_range: [180, 220]
+      require_annotation_any: ["nsp8", "non-structural protein 8"]
+
+# --------------------------------------------------------------------------
+# homology search (replaces the interactive web BLAST)
+# --------------------------------------------------------------------------
+search:
+  engine: mmseqs2
+  database: data/db/coronaviridae_nr    # built by scripts/build_database.py
+  sensitivity: 7.5
+  max_seqs: 1000
+  evalue: 1.0e-10
+
+hit_selection:
+  min_identity_pct: 30
+  min_query_coverage_pct: 70
+  max_evalue: 1.0e-20
+  length_range: [800, 1100]
+  require_annotation_any: ["RNA-dependent RNA polymerase", "RdRp", "nsp12",
+                           "polyprotein", "orf1ab"]
+  exclude_annotation_any: ["partial", "hypothetical", "putative"]
+  exclude_taxids: []
+  dedupe:
+    by: taxid
+    identity_threshold: 0.98
+    keep: longest
+  max_per_taxid: 1
+  min_selected: 10
+  max_selected: 500
+
+# --------------------------------------------------------------------------
+# pocket detection
+# --------------------------------------------------------------------------
+pockets:
+  detectors: [fpocket, p2rank]
+  consensus_min_overlap: 0.30         # was `best_overlap >= 30` in 010
+  min_probability: 0.30               # was `p2d["probability"] < 0.3` in 010
+  p2rank_model: alphafold
+
+# --------------------------------------------------------------------------
+# alignment and conservation
+# --------------------------------------------------------------------------
+conservation:
+  aligner: mafft
+  mafft_args: "--auto"
+  pairwise_aligner: biopython         # biopython | water (EMBOSS)
+  matrix: BLOSUM62
+  gap_open: 10.0
+  gap_extend: 0.5
+  # 'fixed' reproduces the original: percentages are over every structure of
+  # that set, so a structure with no consensus pocket counts as a negative.
+  coverage_denominator: fixed
+
+# --------------------------------------------------------------------------
+# ranking
+# --------------------------------------------------------------------------
+ranking:
+  min_rdrp_pct: 30
+  min_palm_pct: 12
+  min_avg_conservation: 80
+  max_gap: 8
+  weights: {avg_rdrp: 1, avg_palm: 2, avg_cons: 1}
+
+# --------------------------------------------------------------------------
+# frustration
+# --------------------------------------------------------------------------
+frustration:
+  csv: data/frustration/output_all_palmcore.csv
+  min_identity_pct: 90
+  min_highly_frustrated_pct: 50
+  min_coverage_pct: 50
+  flag_universal: true
+  index_direction: lower_is_more_frustrated
+
+# --------------------------------------------------------------------------
+# external tools
+# --------------------------------------------------------------------------
+external:
+  colabfold:
+    mode: submit                      # ColabFold runs on the GPU server
+  fpocket:
+    mode: run
+  p2rank:
+    mode: run

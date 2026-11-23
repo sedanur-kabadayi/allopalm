@@ -1,0 +1,230 @@
+# Template config. Every field documented, no values from any one family.
+#
+#   cp config/_template.yaml config/myfamily.yaml
+#   # fill in the <...> placeholders
+#   python run_pipeline.py --config config/myfamily.yaml --dry-run
+#
+# The README section "Adding a new viral family" says which of these you must
+# change and which you can usually leave alone.
+
+# Becomes the results directory name: results/<run_name>/
+run_name: <family>_<year>
+
+# Where results go, relative to the project root.
+results_root: results
+
+# --------------------------------------------------------------------------
+# taxon  -- ALWAYS family-specific
+# --------------------------------------------------------------------------
+taxon:
+  name: <Family>                       # e.g. Flaviviridae
+
+  palmdb_filter:
+    # One sOTU id per line: which PalmDB operational taxonomic units are this
+    # family. Curate from the Serratus tree for the family.
+    sotu_ids_file: data/taxon/<family>_sotu_ids.txt
+    # PalmDB release files. Shared across families.
+    label_sotu_tsv: data/palmdb/label_sotu.tsv
+    palmcore_fasta: data/palmdb/all_palmcore.faa
+    palmdb_url: https://s3.amazonaws.com/palm.db/palmdb.current.tar.gz
+
+  # Entrez query used by scripts/build_database.py. The protein name differs
+  # per family: nsp12 / NS5 / 3D polymerase / PB1.
+  ncbi_query: >-
+    <Family>[Organism] AND (<protein name>[Protein Name] OR
+    RNA-dependent RNA polymerase[Protein Name]) AND <min>:<max>[Sequence Length]
+
+  # Full-length polymerases that step 002 matches palmcores against.
+  reference_fasta: data/ncbi/<family>_rdrp.faa
+
+  # Length window for a full-length polymerase of this family. Picornaviral
+  # 3Dpol is ~460 aa, flaviviral NS5 ~900, coronaviral nsp12 ~930, PB1 ~760.
+  length_range: [<min_aa>, <max_aa>]
+
+  # Optional: keyword -> label, only used to colour the mapping spreadsheet.
+  # genus_patterns:
+  #   <Genus>: [<keyword>, <keyword>]
+  #   _default: Unknown
+
+# --------------------------------------------------------------------------
+# reference structure and numbering frame  -- ALWAYS family-specific
+# --------------------------------------------------------------------------
+reference:
+  structure: <PDBID>                   # reference structure for this family
+  chain: A                             # polymerase chain in that structure
+
+  # Matched IN FULL against the organism in the FASTA header (the bracketed
+  # name at the end of an NCBI defline). A substring is not good enough: it
+  # can select a different virus and shift every residue number downstream.
+  species_string: "<Complete organism name>"
+
+  # Optional but recommended: pins the reference instead of relying on the
+  # species string alone. Cross-checked against species_string.
+  # rdrp_accession: <ACCESSION>
+
+  # The palmcore sequence whose numbering the palmcore MSA is read in.
+  palmcore_id: <sOTU id>
+
+  # The catalytic motif. GDD in most viral RdRps; SDD in coronaviruses.
+  anchor_motif: <GDD>
+  # Residue number of the motif's FIRST character, in the same numbering as
+  # the reference sequence. The offset is derived as
+  #   offset = anchor_resnum - index_of_anchor_motif
+  anchor_resnum: <N>
+  # If the motif occurs more than once, say which occurrence is catalytic.
+  # anchor_occurrence: 1
+
+  # A second, independent residue. The derived frame is checked against it and
+  # the run aborts if it disagrees. Do not omit this: without it a wrong frame
+  # is completely silent.
+  sanity_check: {resnum: <M>, residue: <X>}
+
+# --------------------------------------------------------------------------
+# complex architecture  -- ALWAYS family-specific
+# --------------------------------------------------------------------------
+#
+#   Family             core      obligate partners        layout
+#   ---------------    -------   ----------------------   ----------------
+#   Coronaviridae      nsp12     nsp7 x1, nsp8 x2         same_polyprotein
+#   Orthomyxoviridae   PB1       PA x1, PB2 x1            segmented
+#   Flaviviridae       NS5       none                     same_polyprotein
+#   Picornaviridae     3Dpol     none                     same_polyprotein
+#
+complex:
+  # same_polyprotein: partners are cleaved from the same translated record as
+  #                   the polymerase; paired back by accession.
+  # segmented:        partners sit on their own accessions; paired back by
+  #                   organism, strain and taxid.
+  layout: same_polyprotein
+
+  # Where the catalytic chain goes in the ColabFold record. The chain letters
+  # that result are written to chain_map.tsv and used downstream, so you do
+  # not have to tell the pipeline "the polymerase is chain D".
+  core_position: last
+
+  # EMPTY LIST = monomeric polymerase. Step 006 is skipped and step 007 builds
+  # single-chain inputs. Use this for Flaviviridae and Picornaviridae.
+  partners: []
+  # partners:
+  #   - name: <PartnerName>
+  #     copies: 1                      # how many chains of it in the complex
+  #     retrieval: mmseqs2
+  #     query_fasta: data/queries/<family>_<partner>.faa
+  #     length_range: [<min>, <max>]   # sanity bound on the recovered region
+  #     require_annotation_any: ["<keyword>"]
+  #     # segmented layouts only: which fields pair a partner to its core
+  #     pair_by: [organism, strain, taxid]
+
+# --------------------------------------------------------------------------
+# homology search  -- database is family-specific, thresholds usually are not
+# --------------------------------------------------------------------------
+search:
+  engine: mmseqs2                      # mmseqs2 | blastp
+  database: data/db/<family>_nr        # built by scripts/build_database.py
+  sensitivity: 7.5
+  max_seqs: 1000
+  evalue: 1.0e-10
+
+hit_selection:
+  min_identity_pct: 30
+  min_query_coverage_pct: 70
+  max_evalue: 1.0e-20
+  length_range: [<min_aa>, <max_aa>]
+
+  # CASE-INSENSITIVE SUBSTRINGS. This is the field most likely to be wrong for
+  # a new family: "nsp12" is coronavirus vocabulary, Flaviviridae says NS5,
+  # Picornaviridae says 3D polymerase, Orthomyxoviridae says PB1.
+  require_annotation_any: ["RNA-dependent RNA polymerase", "<family term>"]
+  exclude_annotation_any: ["partial", "hypothetical", "putative"]
+  # If a family's annotations are too inconsistent for keywords, leave this
+  # true: selection falls back to the search statistics and says so in the log.
+  annotation_fallback: true
+
+  exclude_taxids: []
+
+  # Deduplication is where the human judgement used to be. NCBI returns the
+  # same organism many times: isolates, resubmissions, RefSeq beside GenBank.
+  dedupe:
+    by: taxid                          # taxid | identity
+    identity_threshold: 0.98           # used when by = identity
+    keep: longest                      # longest | best_evalue | first_refseq
+  max_per_taxid: 1
+
+  # Plausibility guards. Zero hits aborts regardless; these catch "far too few"
+  # and "far too many", the latter usually meaning dedupe is not working.
+  min_selected: 1
+  max_selected: null
+  # Warn when one criterion alone rejects more than this fraction of all hits.
+  warn_rejection_fraction: 0.5
+
+# --------------------------------------------------------------------------
+# pocket detection  -- usually family-independent
+# --------------------------------------------------------------------------
+pockets:
+  detectors: [fpocket, p2rank]
+  consensus_min_overlap: 0.30          # P2Rank residues also seen by fpocket
+  min_probability: 0.30                # P2Rank probability floor
+  p2rank_model: alphafold              # predicted structures are not crystals
+
+# --------------------------------------------------------------------------
+# alignment and conservation  -- usually family-independent
+# --------------------------------------------------------------------------
+conservation:
+  aligner: mafft                       # mafft | famsa
+  mafft_args: "--auto"
+  pairwise_aligner: biopython          # biopython | water (EMBOSS)
+  matrix: BLOSUM62
+  gap_open: 10.0
+  gap_extend: 0.5
+
+  # Denominator for the pocket-frequency percentages.
+  #   fixed    -> every structure of that set; a structure with no consensus
+  #               pocket counts as a negative. (Original behaviour.)
+  #   covering -> only structures that produced at least one consensus pocket.
+  #               Right if those structures are missing data rather than
+  #               genuine negatives, e.g. a failed prediction.
+  coverage_denominator: fixed
+
+# --------------------------------------------------------------------------
+# ranking  -- thresholds are tuned per family
+# --------------------------------------------------------------------------
+ranking:
+  min_rdrp_pct: 30                     # keep if either frequency clears its
+  min_palm_pct: 12                     # threshold ...
+  min_avg_conservation: 80             # ... and conservation clears this
+  max_gap: 8                           # residues this close = one region
+  weights: {avg_rdrp: 1, avg_palm: 2, avg_cons: 1}
+
+# --------------------------------------------------------------------------
+# frustration
+# --------------------------------------------------------------------------
+frustration:
+  # FrustraAI per-residue output:
+  #   id,residue,frustration_index,frustration_class,surprisal
+  # class 0 = highly, 1 = neutral, 2 = minimally frustrated. The mapping is
+  # verified against the index distribution on load, not trusted.
+  csv: data/frustration/<family>_palmcore.csv
+  min_identity_pct: 90
+  min_highly_frustrated_pct: 50
+  min_coverage_pct: 50
+  # Flag pockets carrying a residue that is invariant AND highly frustrated in
+  # every covering sequence -- the strongest class of candidate.
+  flag_universal: true
+  # lower_is_more_frustrated is the usual convention.
+  index_direction: lower_is_more_frustrated
+
+# --------------------------------------------------------------------------
+# external tools
+# --------------------------------------------------------------------------
+# run    - invoke locally
+# submit - write inputs and a job script, stop cleanly, resume later
+# import - read results from results_dir
+external:
+  colabfold:
+    mode: submit
+    # results_dir: /path/to/colabfold/output     # required when mode: import
+    # args: []                                   # extra colabfold_batch flags
+  fpocket:
+    mode: run
+  p2rank:
+    mode: run
