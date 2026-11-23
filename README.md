@@ -310,6 +310,73 @@ against `fixed`.
 
 ## Adding a new viral family
 
+### The short path
+
+```bash
+python scripts/fetch_serratus_trees.py          # once: 27 MB, 97 clade alignments
+python scripts/new_family.py --list             # what the preset table knows
+python scripts/new_family.py --family Flaviviridae
+python run_pipeline.py --config config/flaviviridae.yaml --dry-run
+```
+
+`new_family.py` scaffolds a config from
+`src/virus_allostery/data/families.yaml`, which carries the known architecture
+for 23 families: catalytic motif, partner layout, annotation keywords, and
+which Serratus alignment supplies the sOTU ids. **Nothing in `src/` branches on
+a family name** — the presets only pre-fill a config you then review, so an
+unlisted family is still just a config you write by hand.
+
+Two things about that table are worth knowing before trusting it:
+
+**What was measured, and what wasn't.** `anchor_motif`, `serratus_clade` and
+`n_sotus` were measured from each family's own palmprints and carry a
+`provenance` line (Coronaviridae: *SDD in 95% of 81 palmprints*). Everything
+else — length ranges, partner copy numbers, annotation keywords — comes from
+the literature and is marked `UNVERIFIED` in the generated config. Those are
+exactly the fields that silently reject every hit when wrong.
+
+**The generated config does not validate until you fill in the frame.**
+`reference.anchor_resnum` and `reference.sanity_check` are left blank on
+purpose, because a plausible-looking wrong number there shifts every residue
+downstream in silence. `--dry-run` tells you precisely what is missing.
+
+### Where the sOTU ids come from
+
+Set `taxon.palmdb_filter.serratus_msa` and step 001 reads the ids from the
+Serratus alignment's headers — no hand-made id list. The alignment holds
+palmprints (~150 aa); the palmcore sequences still come from PalmDB.
+
+The Serratus release is dated **2021-07-01** and uses the ICTV names of that
+time, so three modern names map onto older clades, and two families have no
+alignment at all:
+
+| modern name | 2021 clade | note |
+|---|---|---|
+| `Fiersviridae` | `Leviviridae` | 29,108 sOTUs — subsample before running |
+| `Sedoreoviridae` | `Reoviridae` | the tarball predates the Reoviridae split |
+| `Spinareoviridae` | `Reoviridae` | shares that one alignment |
+| `Pneumoviridae` | — | only 9 palmprints; below the tree threshold |
+| `Birnaviridae` | — | **not runnable**, see below |
+
+### Four things that will bite
+
+- **Scale.** The coronavirus run was 81 sOTUs. Rhabdoviridae is 976,
+  Picornaviridae 631, Fiersviridae 29,108. Nothing subsamples for you;
+  `new_family.py` warns and you decide.
+- **Polyproteins.** For Picornaviridae, Hepeviridae and Flaviviridae, NCBI
+  usually stores the whole polyprotein, so a `length_range` over the cleaved
+  chain rejects every hit and step 005 aborts. Those presets set
+  `polyprotein_cleaved: false`.
+- **Intra-family splits.** Orthoflavivirus `NS5` is ~900 aa; Hepacivirus
+  `NS5B` is ~590 aa. One alignment over both is mostly gaps. Filter to a genus.
+- **Permuted palms.** Birnaviridae's palm runs C-A-B, which is how PalmDB
+  *detects* palmprints — so PalmDB holds just 4 Birnaviridae sOTUs and Serratus
+  built no tree. This is an upstream data limit, not a config problem, and the
+  preset is marked unsupported.
+
+### Which fields change, by hand
+
+
 RdRp architecture varies by family. Do not carry the coronavirus layout across:
 
 | family | catalytic core | obligate partners | genomic layout |
@@ -422,6 +489,7 @@ suite runs in well under a second on a ten-sequence fixture set.
 | `test_msa_gaps.py` | gaps as missing data, coverage denominators, no pseudocount |
 | `test_frustration.py` | class-mapping verification, sequence validation, the identity split |
 | `test_config.py` | defaults, validation, step skipping |
+| `test_family_presets.py` | the preset table, Serratus reader, layout vocabulary, scaffolder |
 | `test_palmdb_taxonomy.py` | the PalmDB cross-check: four buckets, step 001 integration, the script |
 | `test_driver_resume.py` | `--resume`, `--force`, cache invalidation and its cascade |
 | `test_regression_mini.py` | steps 010→013 end to end on the fixtures |

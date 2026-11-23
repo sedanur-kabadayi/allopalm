@@ -23,7 +23,12 @@ _MISSING = object()
 
 RUN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
-VALID_LAYOUTS = {"same_polyprotein", "segmented"}
+#: How the partners sit in the genome. Only the pairing differs:
+#: same_polyprotein locates a partner INSIDE the record the core came from,
+#: everything else pairs by organism/strain/taxid. monomeric means no partners.
+VALID_LAYOUTS = {"monomeric", "same_polyprotein", "segmented", "separate_genes"}
+#: Layouts whose partners live on their own accessions.
+PAIRED_BY_ORGANISM = {"segmented", "separate_genes"}
 VALID_DETECTORS = {"fpocket", "p2rank"}
 VALID_ALIGNERS = {"mafft", "famsa"}
 VALID_ENGINES = {"mmseqs2", "blastp"}
@@ -261,6 +266,12 @@ def validate(config: Config) -> None:
         e.append(f"complex.layout {layout!r} must be one of {sorted(VALID_LAYOUTS)}")
 
     partners = g("complex.partners", []) or []
+    if layout == "monomeric" and partners:
+        e.append(
+            f"complex.layout is 'monomeric' but {len(partners)} partner(s) are "
+            "configured. Either clear complex.partners or pick a layout that "
+            "says where they live (same_polyprotein, segmented, separate_genes)."
+        )
     if not isinstance(partners, list):
         e.append("complex.partners must be a list (use [] for a monomeric polymerase)")
     else:
@@ -287,7 +298,7 @@ def validate(config: Config) -> None:
                 e.append(f"{where}.query_fasta is required: each partner is searched "
                          "with its own query sequences")
             _check_range(e, partner.get("length_range"), f"{where}.length_range")
-            if layout == "segmented":
+            if layout in PAIRED_BY_ORGANISM:
                 pair_by = partner.get("pair_by", ["organism", "strain", "taxid"])
                 if not isinstance(pair_by, list) or not pair_by:
                     e.append(f"{where}.pair_by must be a non-empty list for a segmented "

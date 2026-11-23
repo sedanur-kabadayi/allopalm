@@ -1,0 +1,446 @@
+# Preset RdRp architectures across Orthornavirae (+ssRNA, -ssRNA, dsRNA).
+#
+# Used by `scripts/new_family.py --family <Name>` to scaffold a config you then
+# review. These are a STARTING POINT, not an authority.
+#
+# WHAT IS VERIFIED AND WHAT IS NOT
+# --------------------------------
+# verified   anchor_motif, serratus_clade, n_sotus. Each anchor_motif was
+#            measured from that family's own palmprints in the Serratus
+#            2021-07-01 alignment (the `provenance` line records the call and
+#            the sample size). serratus_clade and n_sotus come from the same
+#            tarball.
+# NOT        length_range, copies, require_annotation_any, rdrp_name, layout,
+# verified   polyprotein_cleaved, baltimore. These come from the literature and
+#            nothing in PalmDB or Serratus confirms them. They are also the
+#            fields that silently reject every hit when wrong, so check them
+#            against NCBI before trusting a run.
+#
+# THE CLADE NAME IS THE 2021 ONE
+# ------------------------------
+# The Serratus tarball is dated 2021-07-01 and uses the ICTV names of that era.
+# `serratus_clade` is the name to look for in `msa/`; the key is the modern
+# name. Three families differ, and one modern pair maps onto one 2021 clade.
+#
+# SCALE
+# -----
+# n_sotus is how many sequences the family's alignment holds. The coronavirus
+# run was 81 sOTUs -> 72 palmcores -> 39 structures. A family in the thousands
+# will queue that many ColabFold jobs. Nothing here subsamples for you: where
+# n_sotus is large, new_family.py warns and you decide.
+
+_meta:
+  serratus_release: "2021-07-01"
+  serratus_tarball: "https://serratus-public.s3.amazonaws.com/serratus_rank_trees/serratus_rank_trees.tar.gz"
+  palmdb_release: "2021-03-14"
+  motif_method: >-
+    Most common [A-Z]D[DN] triad in the C-terminal 45% of each ungapped
+    palmprint in msa/<serratus_clade>.fasta, taking the last match per
+    sequence (motif C is the last of motifs A, B, C).
+
+_default:
+  baltimore: unknown
+  rdrp_name: RdRp
+  anchor_motif: GDD
+  length_range: [400, 1200]
+  layout: monomeric            # monomeric | same_polyprotein | segmented | separate_genes
+  polyprotein_cleaved: true
+  require_annotation_any: ["RNA-dependent RNA polymerase", "RdRp", "RNA polymerase"]
+  partners: []
+  notes: >-
+    Fallback for unlisted families. Nothing here is verified; confirm the motif
+    against the family's own alignment and the length range against NCBI.
+
+# =============================================================================
+# +ssRNA (Baltimore IV)
+# =============================================================================
+
+Coronaviridae:
+  serratus_clade: Coronaviridae
+  n_sotus: 81
+  baltimore: "+ssRNA"
+  rdrp_name: nsp12
+  anchor_motif: SDD
+  provenance: "SDD in 95% of 81 palmprints (GDD 2%, TDD 2%)"
+  length_range: [850, 1000]
+  layout: same_polyprotein
+  polyprotein_cleaved: true
+  require_annotation_any: ["RNA-dependent RNA polymerase", "RdRp", "nsp12"]
+  partners:
+    - {name: nsp7, copies: 1, length_range: [70, 100],
+       require_annotation_any: ["nsp7", "non-structural protein 7"]}
+    - {name: nsp8, copies: 2, length_range: [180, 220],
+       require_annotation_any: ["nsp8", "non-structural protein 8"]}
+  notes: "Cleaved from ORF1ab; nsp7 + 2x nsp8 for the processive holoenzyme."
+
+Arteriviridae:
+  serratus_clade: Arteriviridae
+  n_sotus: 49
+  baltimore: "+ssRNA"
+  rdrp_name: nsp9
+  anchor_motif: SDD
+  provenance: "SDD in 97% of 49 palmprints (GDD 2%)"
+  length_range: [600, 750]
+  layout: monomeric
+  polyprotein_cleaved: true
+  require_annotation_any: ["RNA-dependent RNA polymerase", "RdRp", "nsp9"]
+  partners: []
+  notes: "Nidovirales, like Coronaviridae, but no confirmed folding cofactor."
+
+Flaviviridae:
+  serratus_clade: Flaviviridae
+  n_sotus: 438
+  baltimore: "+ssRNA"
+  rdrp_name: NS5
+  anchor_motif: GDD
+  provenance: "GDD in 100% of 434 palmprints"
+  length_range: [550, 950]
+  layout: monomeric
+  polyprotein_cleaved: false
+  require_annotation_any: ["NS5", "NS5B", "RNA-dependent RNA polymerase", "RdRp"]
+  partners: []
+  warn: >-
+    Two incompatible architectures in one family: Orthoflavivirus NS5 is ~900 aa
+    (MTase fused to RdRp) while Hepacivirus/Pestivirus NS5B is ~590 aa (RdRp
+    only). A single alignment over both is mostly gaps. Filter to one genus, or
+    trim to the RdRp domain, before trusting the conservation numbers.
+  notes: "NCBI often stores the whole polyprotein; see polyprotein_cleaved."
+
+Picornaviridae:
+  serratus_clade: Picornaviridae
+  n_sotus: 631
+  baltimore: "+ssRNA"
+  rdrp_name: 3Dpol
+  anchor_motif: GDD
+  provenance: "GDD in 98% of 609 palmprints (VDD and RDD <1% each)"
+  length_range: [440, 500]
+  layout: monomeric
+  polyprotein_cleaved: false
+  require_annotation_any: ["3D", "3Dpol", "RNA-dependent RNA polymerase", "RdRp"]
+  partners: []
+  notes: >-
+    The canonical monomeric RdRp. NCBI records are usually the ~2200 aa
+    polyprotein, so length_range rejects every hit unless the core is extracted
+    from the aligned region (polyprotein_cleaved: false).
+
+Caliciviridae:
+  serratus_clade: Caliciviridae
+  n_sotus: 201
+  baltimore: "+ssRNA"
+  rdrp_name: NS7
+  anchor_motif: GDD
+  provenance: "GDD in 100% of 201 palmprints"
+  length_range: [480, 560]
+  layout: monomeric
+  polyprotein_cleaved: false
+  require_annotation_any: ["NS7", "3D", "RNA-dependent RNA polymerase", "RdRp", "Pro-Pol"]
+  partners: []
+  notes: "Norovirus/Sapovirus; sometimes a stable 3CD-like Pro-Pol precursor."
+
+Togaviridae:
+  serratus_clade: Togaviridae
+  n_sotus: 162
+  baltimore: "+ssRNA"
+  rdrp_name: nsP4
+  anchor_motif: GDD
+  provenance: "GDD in 99% of 162 palmprints (TDD <1%)"
+  length_range: [580, 650]
+  layout: monomeric
+  polyprotein_cleaved: true
+  require_annotation_any: ["nsP4", "non-structural protein 4", "RNA-dependent RNA polymerase", "RdRp"]
+  partners: []
+  notes: "Catalytic core folds as a monomer; in vivo it docks into an nsP1 ring."
+
+Hepeviridae:
+  serratus_clade: Hepeviridae
+  n_sotus: 153
+  baltimore: "+ssRNA"
+  rdrp_name: ORF1_RdRp
+  anchor_motif: GDD
+  provenance: "GDD in 99% of 152 palmprints (PDD <1%)"
+  length_range: [450, 550]
+  layout: monomeric
+  polyprotein_cleaved: false
+  require_annotation_any: ["RNA-dependent RNA polymerase", "RdRp", "non-structural polyprotein", "ORF1"]
+  partners: []
+  notes: "NCBI records are usually the ~1700 aa ORF1; needs domain extraction."
+
+Astroviridae:
+  serratus_clade: Astroviridae
+  n_sotus: 523
+  baltimore: "+ssRNA"
+  rdrp_name: nsp1b
+  anchor_motif: GDD
+  provenance: "GDD in 98% of 523 palmprints (SDD 1%)"
+  length_range: [480, 560]
+  layout: monomeric
+  polyprotein_cleaved: false
+  require_annotation_any: ["ORF1b", "nsp1b", "RNA-dependent RNA polymerase", "RdRp"]
+  partners: []
+  notes: "Translated by ribosomal frameshift as an nsp1ab polyprotein."
+
+Fiersviridae:
+  serratus_clade: Leviviridae        # renamed after the 2021 tarball was built
+  n_sotus: 29108
+  baltimore: "+ssRNA"
+  rdrp_name: beta_subunit
+  anchor_motif: GDD
+  provenance: "GDD in 99% of 28976 palmprints (as Leviviridae)"
+  length_range: [550, 620]
+  layout: monomeric
+  polyprotein_cleaved: true
+  require_annotation_any: ["replicase", "beta subunit", "RNA-dependent RNA polymerase", "RdRp"]
+  partners: []
+  warn: >-
+    29,108 sOTUs, by far the largest clade in the tarball. Subsample before
+    running: this would otherwise queue tens of thousands of structure
+    predictions.
+  notes: >-
+    Bacteriophage Qbeta/MS2. Needs BACTERIAL host cofactors (EF-Tu, EF-Ts, S1),
+    which are not viral partners and are out of scope for this pipeline.
+
+# =============================================================================
+# -ssRNA (Baltimore V)
+# =============================================================================
+
+Orthomyxoviridae:
+  serratus_clade: Orthomyxoviridae
+  n_sotus: 336
+  baltimore: "-ssRNA"
+  rdrp_name: PB1
+  anchor_motif: SDD
+  provenance: "SDD in 99% of 336 palmprints (CDD and SDN <1% each)"
+  length_range: [730, 780]
+  layout: segmented
+  polyprotein_cleaved: true
+  require_annotation_any: ["PB1", "polymerase basic 1", "RNA-dependent RNA polymerase"]
+  partners:
+    - {name: PA, copies: 1, length_range: [700, 740],
+       require_annotation_any: ["PA", "P3", "polymerase acidic"],
+       pair_by: [organism, strain, taxid]}
+    - {name: PB2, copies: 1, length_range: [740, 780],
+       require_annotation_any: ["PB2", "polymerase basic 2"],
+       pair_by: [organism, strain, taxid]}
+  notes: "Obligate heterotrimer across three segments; PA is P3 in Influenza C/D."
+
+Rhabdoviridae:
+  serratus_clade: Rhabdoviridae
+  n_sotus: 976
+  baltimore: "-ssRNA"
+  rdrp_name: L
+  anchor_motif: GDN
+  provenance: "GDN in 98% of 954 palmprints (GDD and RDN <1% each)"
+  length_range: [2000, 2250]
+  layout: separate_genes
+  polyprotein_cleaved: true
+  require_annotation_any: ["large protein", "L protein", "RNA-dependent RNA polymerase"]
+  partners:
+    - {name: P, copies: 1, length_range: [250, 350],
+       require_annotation_any: ["phosphoprotein", "P protein"]}
+  warn: "976 sOTUs, and L is ~2100 aa. Check the ColabFold budget before running."
+  notes: "Mononegavirales; L plus the P cofactor."
+
+Paramyxoviridae:
+  serratus_clade: Paramyxoviridae
+  n_sotus: 107
+  baltimore: "-ssRNA"
+  rdrp_name: L
+  anchor_motif: GDN
+  provenance: "GDN in 100% of 107 palmprints"
+  length_range: [2150, 2350]
+  layout: separate_genes
+  polyprotein_cleaved: true
+  require_annotation_any: ["large protein", "L protein", "RNA-dependent RNA polymerase"]
+  partners:
+    - {name: P, copies: 4, length_range: [380, 750],
+       require_annotation_any: ["phosphoprotein", "P protein"]}
+  warn: >-
+    L + 4x P exceeds 4000 aa, beyond a standard ColabFold run. Crop P to its
+    oligomerisation and X domains, or drop copies, before predicting.
+  notes: "Mononegavirales; P is a tetramer."
+
+Pneumoviridae:
+  serratus_clade: null               # no alignment in the 2021 tarball
+  n_sotus: 9
+  supported: false
+  baltimore: "-ssRNA"
+  rdrp_name: L
+  anchor_motif: GDN
+  provenance: "not measurable: 9 palmprints in PalmDB, no Serratus alignment"
+  length_range: [2000, 2250]
+  layout: separate_genes
+  polyprotein_cleaved: true
+  require_annotation_any: ["large protein", "L protein", "RNA-dependent RNA polymerase"]
+  partners:
+    - {name: P, copies: 4, length_range: [230, 310],
+       require_annotation_any: ["phosphoprotein", "P protein"]}
+  warn: >-
+    Present in the Serratus master table with only 9 palmprints, below the
+    threshold for a tree, so there is no msa/Pneumoviridae.fasta to read. Supply
+    an sOTU id list by hand, or run it inside Mononegavirales.
+  notes: "RSV/HMPV."
+
+Filoviridae:
+  serratus_clade: Filoviridae
+  n_sotus: 12
+  baltimore: "-ssRNA"
+  rdrp_name: L
+  anchor_motif: GDN
+  provenance: "GDN in 100% of 12 palmprints"
+  length_range: [2150, 2350]
+  layout: separate_genes
+  polyprotein_cleaved: true
+  require_annotation_any: ["large protein", "L protein", "RNA-dependent RNA polymerase"]
+  partners:
+    - {name: VP35, copies: 4, length_range: [310, 360],
+       require_annotation_any: ["VP35", "polymerase cofactor"]}
+  warn: "Only 12 sOTUs; conservation over so few sequences is weak."
+  notes: "Ebola/Marburg; VP35 is the functional equivalent of the P tetramer."
+
+Arenaviridae:
+  serratus_clade: Arenaviridae
+  n_sotus: 92
+  baltimore: "-ssRNA"
+  rdrp_name: L
+  anchor_motif: SDD
+  provenance: "SDD in 100% of 92 palmprints"
+  length_range: [2100, 2300]
+  layout: monomeric
+  polyprotein_cleaved: true
+  require_annotation_any: ["large protein", "L protein", "RNA-dependent RNA polymerase"]
+  partners: []
+  notes: "Single-chain L: endonuclease, RdRp and cap-binding in one."
+
+Peribunyaviridae:
+  serratus_clade: Peribunyaviridae
+  n_sotus: 167
+  baltimore: "-ssRNA"
+  rdrp_name: L
+  anchor_motif: SDD
+  provenance: "SDD in 100% of 166 palmprints"
+  length_range: [2200, 2350]
+  layout: monomeric
+  polyprotein_cleaved: true
+  require_annotation_any: ["large protein", "L protein", "RNA-dependent RNA polymerase"]
+  partners: []
+  notes: "La Crosse / Bunyamwera."
+
+Phenuiviridae:
+  serratus_clade: Phenuiviridae
+  n_sotus: 371
+  baltimore: "-ssRNA"
+  rdrp_name: L
+  anchor_motif: SDD
+  provenance: "SDD in 100% of 370 palmprints"
+  length_range: [2050, 2200]
+  layout: monomeric
+  polyprotein_cleaved: true
+  require_annotation_any: ["large protein", "L protein", "RNA-dependent RNA polymerase"]
+  partners: []
+  notes: "Rift Valley fever / SFTSV."
+
+Hantaviridae:
+  serratus_clade: Hantaviridae
+  n_sotus: 51
+  baltimore: "-ssRNA"
+  rdrp_name: L
+  anchor_motif: SDD
+  provenance: "SDD in 100% of 51 palmprints"
+  length_range: [2100, 2250]
+  layout: monomeric
+  polyprotein_cleaved: true
+  require_annotation_any: ["large protein", "L protein", "RNA-dependent RNA polymerase"]
+  partners: []
+  notes: "Monomeric multi-domain L."
+
+Nairoviridae:
+  serratus_clade: Nairoviridae
+  n_sotus: 48
+  baltimore: "-ssRNA"
+  rdrp_name: L
+  anchor_motif: SDD
+  provenance: "SDD in 100% of 48 palmprints"
+  length_range: [3800, 4100]
+  layout: monomeric
+  polyprotein_cleaved: true
+  require_annotation_any: ["large protein", "L protein", "RNA-dependent RNA polymerase"]
+  partners: []
+  warn: >-
+    CCHFV L is ~3950 aa including an N-terminal OTU protease. Crop to the RdRp
+    core before predicting structures.
+  notes: "Largest L in this table."
+
+# =============================================================================
+# dsRNA (Baltimore III)
+# =============================================================================
+
+Sedoreoviridae:
+  serratus_clade: Reoviridae         # split from Reoviridae after the tarball
+  n_sotus: 261
+  baltimore: dsRNA
+  rdrp_name: VP1
+  anchor_motif: GDD
+  provenance: "GDD in 100% of 260 palmprints (as the unsplit Reoviridae)"
+  length_range: [1050, 1350]
+  layout: monomeric
+  polyprotein_cleaved: true
+  require_annotation_any: ["VP1", "RNA-dependent RNA polymerase", "RdRp"]
+  partners: []
+  warn: >-
+    The 2021 tarball predates the Reoviridae split, so msa/Reoviridae.fasta
+    holds Sedoreoviridae and Spinareoviridae together. Separate them yourself if
+    you need one or the other.
+  notes: "Rotavirus/Bluetongue; cage-like monomeric RdRp."
+
+Spinareoviridae:
+  serratus_clade: Reoviridae         # split from Reoviridae after the tarball
+  n_sotus: 261
+  baltimore: dsRNA
+  rdrp_name: lambda3
+  anchor_motif: GDD
+  provenance: "GDD in 100% of 260 palmprints (as the unsplit Reoviridae)"
+  length_range: [1200, 1350]
+  layout: monomeric
+  polyprotein_cleaved: true
+  require_annotation_any: ["lambda3", "lambda 3", "VP1", "RNA-dependent RNA polymerase", "RdRp"]
+  partners: []
+  warn: "Shares msa/Reoviridae.fasta with Sedoreoviridae; see that entry."
+  notes: "Mammalian orthoreovirus."
+
+Birnaviridae:
+  serratus_clade: null               # no alignment in the 2021 tarball
+  n_sotus: 4
+  supported: false
+  baltimore: dsRNA
+  rdrp_name: VP1
+  anchor_motif: ADN
+  provenance: "not measurable: 4 palmprints in PalmDB, no Serratus alignment"
+  length_range: [840, 900]
+  layout: monomeric
+  polyprotein_cleaved: true
+  require_annotation_any: ["VP1", "RNA-dependent RNA polymerase", "RdRp"]
+  partners: []
+  warn: >-
+    NOT RUNNABLE through this pipeline. The palm is permuted (C-A-B rather than
+    A-B-C), which is how PalmDB detects palmprints, so PalmDB holds only 4
+    Birnaviridae sOTUs and Serratus built no alignment. This is a limit of the
+    upstream data, not of the config. Use a non-PalmDB sequence source.
+  notes: "Catalytic motif is ADN, not GDD or SDD."
+
+Cystoviridae:
+  serratus_clade: Cystoviridae
+  n_sotus: 16
+  baltimore: dsRNA
+  rdrp_name: P2
+  anchor_motif: GDD
+  provenance: "GDD in 68% of 16 palmprints, SDD in 31% -- a weak call"
+  length_range: [640, 680]
+  layout: monomeric
+  polyprotein_cleaved: true
+  require_annotation_any: ["P2", "RNA-dependent RNA polymerase", "RdRp"]
+  partners: []
+  warn: >-
+    The motif call is not clean: 11 of 16 palmprints read GDD and 5 read SDD.
+    Confirm against your reference before relying on the numbering frame, and
+    set reference.anchor_occurrence if the motif repeats.
+  notes: "Bacteriophage phi6; compact monomeric RdRp."

@@ -14,6 +14,7 @@ from typing import Dict, List
 
 from .errors import PipelineError, ValidationError
 from .palmdb_taxonomy import check_ids, load_taxonomy, normalise_mode
+from .serratus import read_clade_ids
 from .stepbase import StepPlan, StepResult, main_for
 from .steps import step_by_number
 from .util import (FastaRecord, get_logger, read_fasta, write_fasta, write_table)
@@ -43,9 +44,22 @@ def _taxonomy_settings(config, paths):
     }
 
 
+def _id_source(config, paths) -> "tuple[Path, str]":
+    """Where the sOTU ids come from: a Serratus alignment or a plain list.
+
+    ``serratus_msa`` wins when set, because it is the file Serratus publishes
+    for the clade -- no transcribing ids by hand. The alignment holds
+    palmprints; only its headers are read here.
+    """
+    msa = config.get("taxon.palmdb_filter.serratus_msa", None)
+    if msa:
+        return paths.resolve(msa), "serratus_msa"
+    return paths.resolve(config.require("taxon.palmdb_filter.sotu_ids_file")), "sotu_ids_file"
+
+
 def _inputs(config, paths) -> Dict[str, Path]:
     return {
-        "sotu_ids": paths.resolve(config.require("taxon.palmdb_filter.sotu_ids_file")),
+        "sotu_ids": _id_source(config, paths)[0],
         "label_sotu": paths.resolve(config.require("taxon.palmdb_filter.label_sotu_tsv")),
         "palmcore": paths.resolve(config.require("taxon.palmdb_filter.palmcore_fasta")),
     }
@@ -59,6 +73,7 @@ def plan(config, paths) -> StepPlan:
     parameters = {
         "taxon": config.get("taxon.name"),
         "sotu_ids_file": paths.rel(inputs["sotu_ids"]),
+        "id_source": _id_source(config, paths)[1],
         "representative_rule": "first occurrence in label_sotu.tsv",
     }
     in_files = list(inputs.values())
@@ -81,12 +96,19 @@ def run(config, paths) -> StepResult:
                 "'Preparing inputs'."
             )
 
-    target_sotus = {
-        line.strip() for line in inputs["sotu_ids"].read_text().splitlines()
-        if line.strip() and not line.startswith("#")
-    }
+    source_path, source_kind = _id_source(config, paths)
+    if source_kind == "serratus_msa":
+        listed = read_clade_ids(source_path)
+        log.info("sOTU ids read from the Serratus alignment %s", source_path.name)
+    else:
+        listed = [line.strip() for line in source_path.read_text().splitlines()
+                  if line.strip() and not line.startswith("#")]
+    target_sotus = set(listed)
+    if len(listed) != len(target_sotus):
+        log.warning("%d duplicate id(s) in %s", len(listed) - len(target_sotus),
+                    source_path.name)
     if not target_sotus:
-        raise ValidationError(f"{inputs['sotu_ids']} lists no sOTU ids")
+        raise ValidationError(f"{source_path} lists no sOTU ids")
     log.info("target sOTUs: %d", len(target_sotus))
 
     check_outputs: List[Path] = []

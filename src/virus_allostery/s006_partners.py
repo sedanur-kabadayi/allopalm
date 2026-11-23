@@ -181,11 +181,11 @@ def run(config, paths) -> StepResult:
 
         if layout == "same_polyprotein":
             target = sources_path
-        else:
+        else:   # segmented / separate_genes: partners have their own accessions
             target = spec.database
             if target is None:
                 raise PipelineError(
-                    f"complex.layout is 'segmented' so partner {name!r} is searched "
+                    f"complex.layout is {layout!r} so partner {name!r} is searched "
                     "against search.database, which is not set"
                 )
 
