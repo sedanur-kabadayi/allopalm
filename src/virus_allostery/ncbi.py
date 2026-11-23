@@ -51,7 +51,8 @@ def resolve_email(given: Optional[str] = None, *, attempts: int = 3) -> Optional
     for _ in range(attempts):
         try:
             answer = input("NCBI contact email: ").strip()
-        except EOFError:
+        except (EOFError, KeyboardInterrupt):
+            print(file=sys.stderr)
             return None
         if _EMAIL_RE.match(answer):
             return answer
