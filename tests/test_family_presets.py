@@ -283,3 +283,26 @@ class TestScaffolder(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRdrpSpellings(unittest.TestCase):
+    def test_either_spelling_brings_the_other(self):
+        from virus_allostery.family_presets import with_rdrp_synonyms
+        self.assertEqual(with_rdrp_synonyms(["PB1", "RNA-dependent RNA polymerase"]),
+                         ["PB1", "RNA-dependent RNA polymerase", "RNA-directed RNA polymerase"])
+        self.assertEqual(with_rdrp_synonyms(["RNA-directed RNA polymerase"]),
+                         ["RNA-directed RNA polymerase", "RNA-dependent RNA polymerase"])
+
+    def test_nothing_is_added_when_neither_is_listed(self):
+        from virus_allostery.family_presets import with_rdrp_synonyms
+        self.assertEqual(with_rdrp_synonyms(["VP1"]), ["VP1"])
+
+    def test_no_duplicates_when_both_are_listed(self):
+        from virus_allostery.family_presets import with_rdrp_synonyms
+        both = ["RNA-dependent RNA polymerase", "rna-directed rna polymerase"]
+        self.assertEqual(with_rdrp_synonyms(both), both)
+
+    def test_a_preset_carries_both(self):
+        from virus_allostery.family_presets import get_preset
+        names = get_preset("Orthomyxoviridae").require_annotation_any
+        self.assertIn("RNA-directed RNA polymerase", names)

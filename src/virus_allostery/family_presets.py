@@ -211,6 +211,20 @@ def _resolve(table: Dict, family: str) -> "tuple[Dict, bool, str]":
     return dict(table.get("_default", {}) or {}), True, family
 
 
+#: Two spellings of the same name. UniProt and RefSeq say "directed", most
+#: GenBank submitters say "dependent", and a query with only one drops the other:
+#: 229 influenza, 76 of 598 Coronaviridae and 7 Caliciviridae records.
+RDRP_NAMES = ("RNA-dependent RNA polymerase", "RNA-directed RNA polymerase")
+
+
+def with_rdrp_synonyms(names: List[str]) -> List[str]:
+    """``names`` plus the other spelling when either spelling is listed."""
+    lowered = {n.lower() for n in names}
+    if not lowered & {n.lower() for n in RDRP_NAMES}:
+        return list(names)
+    return list(names) + [n for n in RDRP_NAMES if n.lower() not in lowered]
+
+
 def get_preset(family: str, path=None) -> FamilyPreset:
     """The preset for ``family``, falling back to ``_default`` when unlisted."""
     if not family or not family.strip():
@@ -229,6 +243,7 @@ def get_preset(family: str, path=None) -> FamilyPreset:
         is_fallback=fallback,
         **{k: v for k, v in entry.items() if k in known and k not in {"name", "is_fallback"}},
     )
+    preset.require_annotation_any = with_rdrp_synonyms(preset.require_annotation_any)
     if fallback:
         log.warning("%s is not in the preset table; using _default", canonical)
     return preset

@@ -31,7 +31,7 @@ if SRC.is_dir() and str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from virus_allostery.errors import PipelineError                   # noqa: E402
-from virus_allostery.family_presets import (LARGE_FAMILY,          # noqa: E402
+from virus_allostery.family_presets import (LARGE_FAMILY, RDRP_NAMES,          # noqa: E402
                                             get_preset, list_families,
                                             metadata)
 from virus_allostery.ncbi import build_query                       # noqa: E402
@@ -261,7 +261,7 @@ def render(preset, msa: str, run_name: str, year: str) -> str:
 
     return TEMPLATE.format(
         extraction_block=extraction_block, q_lo=q_lo, q_hi=q_hi,
-        ncbi_query=build_query(preset.name, [preset.rdrp_name, "RNA-dependent RNA polymerase"],
+        ncbi_query=build_query(preset.name, [preset.rdrp_name, *RDRP_NAMES],
                                [q_lo, q_hi]),
         database_lines=database_lines, extract_lines=extract_lines,
         family=preset.name, run_name=run_name, slug=slug, msa=msa,
