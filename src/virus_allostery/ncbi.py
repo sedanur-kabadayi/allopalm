@@ -72,7 +72,7 @@ def resolve_email(given: Optional[str] = None, *, attempts: int = 3) -> Optional
 MIN_TITLE_NAME = 3
 
 
-def name_clause(name: str) -> str:
+def name_clause(name: str, short_in_title: bool = False) -> str:
     """Match a protein name in the protein-name field or in the record title.
 
     ``[Protein Name]`` is an exact-phrase match, so ``PB1`` finds only records
@@ -80,9 +80,14 @@ def name_clause(name: str) -> str:
     nearly all are named "polymerase PB1". The title holds the name in whatever
     wording the submitter used. The two are OR-ed, so everything the
     protein-name match found is still found.
+
+    A name under :data:`MIN_TITLE_NAME` characters ("PA") is a word that turns up
+    in unrelated titles, so it is matched in the title only when the caller
+    bounds the query some other way (``short_in_title``, set when a length range
+    is given): without it, 1,785 of about 208,000 influenza PA records are found.
     """
     name = name.strip()
-    if len(name) < MIN_TITLE_NAME:
+    if len(name) < MIN_TITLE_NAME and not short_in_title:
         return f'"{name}"[Protein Name]'
     return f'"{name}"[Protein Name] OR "{name}"[Title]'
 
@@ -102,7 +107,8 @@ def build_query(taxon: str, protein_names: List[str],
             "at least one protein name is required; without it the query would "
             "return every protein in the taxon"
         )
-    names = " OR ".join(name_clause(n) for n in protein_names)
+    names = " OR ".join(name_clause(n, short_in_title=bool(length_range))
+                        for n in protein_names)
     query = f'"{taxon}"[Organism] AND ({names})'
     if length_range:
         lo, hi = length_range

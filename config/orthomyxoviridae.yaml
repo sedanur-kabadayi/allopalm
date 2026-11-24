@@ -65,14 +65,14 @@ complex:
       copies: 1
       retrieval: mmseqs2
       query_chain: A                    # PA, from reference.structure (7qtl)
-      length_range: [700, 740]          # UNVERIFIED
+      length_range: [500, 830]          # measured by genus: Isa ~520 ... Quaranja ~820
       require_annotation_any: ['PA', 'P3', 'polymerase acidic']
       pair_by: ['organism', 'strain', 'taxid']
     - name: PB2
       copies: 1
       retrieval: mmseqs2
       query_chain: C                    # PB2, from reference.structure (7qtl)
-      length_range: [740, 780]          # UNVERIFIED
+      length_range: [650, 830]          # measured by genus: Isa ~720 ... Quaranja ~800
       require_annotation_any: ['PB2', 'polymerase basic 2']
       pair_by: ['organism', 'strain', 'taxid']
 

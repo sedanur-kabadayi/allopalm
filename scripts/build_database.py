@@ -72,6 +72,8 @@ class BuildJob:
 
 #: records one fetch may hold before it is sampled by genus instead
 DEFAULT_BUDGET = 5000
+#: layouts whose partners are separate records, not parts of one polyprotein
+PAIRED_LAYOUTS = {"segmented", "separate_genes"}
 
 
 def reference_query(config) -> str:
@@ -142,6 +144,26 @@ def plan_jobs(config, paths) -> List[BuildJob]:
 
     if database is None:
         return jobs
+    partners = list(config.get("complex.partners", None) or [])
+    layout = config.get("complex.layout", "same_polyprotein")
+    if not source_query and partners and layout in PAIRED_LAYOUTS:
+        # The partners live on their own accessions, so a database of the
+        # polymerase alone has nothing for step 006 to find. Fetch each partner
+        # with its own names and length range (each sampled by genus, as the
+        # polymerase is) and index the three together.
+        taxon = str(config.require("taxon.name"))
+        for partner in partners:
+            names = list(partner.get("require_annotation_any") or [partner["name"]])
+            jobs.append(BuildJob(
+                role=f"partner:{partner['name']}",
+                query=build_query(taxon, names, partner.get("length_range")),
+                fasta=Path(str(database) + f".partner_{partner['name']}.faa")))
+        jobs.append(BuildJob(
+            role="source", derived=True, index=database,
+            fasta=Path(str(database) + ".source.faa"),
+            query="the polymerase and every partner subunit, each fetched by "
+                  "its own query"))
+        return jobs
     if source_query:
         jobs.append(BuildJob(role="source", query=" ".join(str(source_query).split()),
                              fasta=Path(str(database) + ".source.faa"), index=database,
@@ -149,6 +171,29 @@ def plan_jobs(config, paths) -> List[BuildJob]:
     else:
         reference.index = database
     return jobs
+
+
+def merge_source(jobs: List[BuildJob]) -> int:
+    """Write the combined source FASTA from the polymerase and partner sets.
+
+    Sequences are de-duplicated by record id (the same record can match two
+    queries); returns how many records the combined file holds.
+    """
+    source = next((j for j in jobs if j.role == "source" and j.derived), None)
+    if source is None:
+        return 0
+    parts = [next(j for j in jobs if j.role == "reference")] + [
+        j for j in jobs if j.role.startswith("partner:")]
+    seen, merged = set(), []
+    for job in parts:
+        for record in read_fasta(job.fasta):
+            if record.id not in seen:
+                seen.add(record.id)
+                merged.append(record)
+    write_fasta(source.fasta, merged)
+    log.info("source database FASTA: %d record(s) from %s", len(merged),
+             ", ".join(j.role for j in parts))
+    return len(merged)
 
 
 def extract_and_merge(config, paths, jobs: List[BuildJob],
@@ -281,6 +326,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     extraction = None
     if settings is not None:
         extraction = extract_and_merge(config, paths, jobs, settings)
+    merge_source(jobs)
     for job in jobs:
         if job.derived and job.fasta.exists():
             records.append({"role": job.role, "ncbi_query": job.query,

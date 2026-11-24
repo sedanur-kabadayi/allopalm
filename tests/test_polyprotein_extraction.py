@@ -359,9 +359,21 @@ complex:
         self.assertEqual([j.role for j in jobs], ["reference"])
         self.assertIsNone(jobs[0].index)
 
-    def test_partners_without_a_source_query_index_the_reference_set(self):
-        """Right when no partner lives inside a polyprotein."""
+    def test_segmented_partners_are_fetched_into_the_database(self):
+        """A database of the polymerase alone has nothing for step 006 to find.
+
+        Partners of a segmented family are separate records, so each is fetched
+        with its own query and indexed beside the polymerase.
+        """
         jobs, _ = self.jobs(layout="segmented", partners=self.PARTNER,
+                            search="search: {database: data/db/x}")
+        self.assertEqual([j.role for j in jobs], ["reference", "partner:P", "source"])
+        self.assertIsNone(jobs[0].index)
+        self.assertEqual(jobs[-1].index.name, "x")
+
+    def test_same_polyprotein_partners_without_a_source_query_index_the_reference_set(self):
+        """Unchanged: nothing to fetch separately when partners are cut from one polyprotein."""
+        jobs, _ = self.jobs(layout="same_polyprotein", partners=self.PARTNER,
                             search="search: {database: data/db/x}")
         self.assertEqual([j.role for j in jobs], ["reference"])
         self.assertEqual(jobs[0].index.name, "x")
