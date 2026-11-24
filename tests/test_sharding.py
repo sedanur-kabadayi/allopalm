@@ -165,3 +165,70 @@ class TestLocalParallelRunner(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestShardedResultsAreStillAttributed(unittest.TestCase):
+    """Sharding nests ColabFold output one level deeper; step 008 must not care."""
+
+    def fpocket_tree(self, root: Path, layout):
+        for relative, model in layout:
+            out = root / relative / f"{model}_unrelaxed_rank_001_model_1_out"
+            (out / "pockets").mkdir(parents=True)
+            (out / "pockets" / "pocket1_atm.pdb").write_text(
+                "ATOM      1  CA  ALA A  12      0.0  0.0  0.0\n"
+                "ATOM      2  CA  GLY A  13      0.0  0.0  0.0\n")
+
+    def test_models_under_shard_directories_keep_their_model_set(self):
+        from virus_allostery.s008_parse_pockets import parse_fpocket_dir
+        chain_map = {"BFF46955.1": {"model_set": "complex", "core_chain": "A"},
+                     "u7564": {"model_set": "palmcore", "core_chain": "A"}}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.fpocket_tree(root, [("complex/00", "BFF46955.1"),
+                                     ("palmcore/02", "u7564")])
+            rows = parse_fpocket_dir(root, chain_map)
+        found = {r["model_id"]: r["model_set"] for r in rows}
+        self.assertEqual(found, {"BFF46955.1": "complex", "u7564": "palmcore"})
+        self.assertTrue(all(r["n_residues"] == 2 for r in rows))
+
+    def test_the_unsharded_layout_still_works(self):
+        from virus_allostery.s008_parse_pockets import parse_fpocket_dir
+        chain_map = {"u7564": {"model_set": "palmcore", "core_chain": "A"}}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.fpocket_tree(root, [("palmcore", "u7564")])
+            rows = parse_fpocket_dir(root, chain_map)
+        self.assertEqual([r["model_set"] for r in rows], ["palmcore"])
+
+
+class TestModelIdFromFilename(unittest.TestCase):
+    """ColabFold decorates the id; an NCBI accession carries a version dot."""
+
+    KNOWN = ["BFF46955.1", "YP_009725307.1", "u7564", "u944", "u9442"]
+
+    def match(self, name):
+        from virus_allostery.s008_parse_pockets import model_id_from_filename
+        return model_id_from_filename(name, self.KNOWN)
+
+    def test_a_dotted_accession_is_matched(self):
+        """The version dot is not a file extension."""
+        self.assertEqual(
+            self.match("BFF46955.1_unrelaxed_rank_001_alphafold2_ptm_model_1_seed_000"),
+            "BFF46955.1")
+        self.assertEqual(
+            self.match("YP_009725307.1_unrelaxed_rank_001_alphafold2_multimer_v3_seed_000"),
+            "YP_009725307.1")
+
+    def test_a_dotted_accession_is_matched_with_the_pdb_extension_too(self):
+        self.assertEqual(self.match("BFF46955.1_unrelaxed_rank_001_model_1.pdb"),
+                         "BFF46955.1")
+
+    def test_an_undotted_palmcore_id_still_matches(self):
+        self.assertEqual(self.match("u7564_unrelaxed_rank_001_model_1_seed_000"), "u7564")
+
+    def test_the_longest_matching_id_wins(self):
+        """u944 and u9442 both prefix the name; the specific one is right."""
+        self.assertEqual(self.match("u9442_unrelaxed_rank_001_model_1"), "u9442")
+
+    def test_an_unknown_name_matches_nothing(self):
+        self.assertIsNone(self.match("somethingelse_unrelaxed_rank_001"))

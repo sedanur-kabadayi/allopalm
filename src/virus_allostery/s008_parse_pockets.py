@@ -73,8 +73,14 @@ def model_id_from_filename(name: str, known_ids: Sequence[str]) -> Optional[str]
     ColabFold decorates names (``u944_unrelaxed_rank_001_..._seed_000.pdb``);
     matching the longest known prefix is more robust than splitting on a
     particular decoration.
+
+    Only a literal ``.pdb`` is stripped. ``Path.stem`` cannot be used here: it
+    treats the version dot of an NCBI accession as a file extension, so
+    ``BFF46955.1_unrelaxed_...`` became ``BFF46955`` and then matched no known
+    id at all -- every complex model was silently left unattributed while
+    palmcore ids, which carry no dot, went on working.
     """
-    stem = Path(name).stem
+    stem = name[:-4] if name.lower().endswith(".pdb") else name
     candidates = [i for i in known_ids if stem.startswith(i)]
     if not candidates:
         return None
