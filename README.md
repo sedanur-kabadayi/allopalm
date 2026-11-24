@@ -923,3 +923,11 @@ If a polyprotein is ever supplied where an nsp12 is expected, the frame will be
 wrong by the nsp12 start offset — in ORF1ab numbering the same motif sits near
 4852 rather than 759. The sanity check catches exactly that, which is why it is
 mandatory, and a test feeds it the wrong anchor to prove it does.
+
+---
+
+## License
+
+MIT, see [LICENSE](LICENSE). The data the pipeline downloads (PalmDB, Serratus, NCBI,
+the PDB) and the external tools it calls (MMseqs2, MAFFT, fpocket, P2Rank,
+ColabFold) have their own terms.
