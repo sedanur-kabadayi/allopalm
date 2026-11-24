@@ -326,9 +326,12 @@ def validate(config: Config) -> None:
             retrieval = partner.get("retrieval", "mmseqs2")
             if retrieval not in VALID_ENGINES:
                 e.append(f"{where}.retrieval {retrieval!r} must be one of {sorted(VALID_ENGINES)}")
-            if not partner.get("query_fasta"):
-                e.append(f"{where}.query_fasta is required: each partner is searched "
-                         "with its own query sequences")
+            if not partner.get("query_fasta") and not partner.get("query_chain"):
+                e.append(f"{where} needs query_fasta (a FASTA you supply) or "
+                         "query_chain (a chain of reference.structure): each "
+                         "partner is searched with its own query sequence")
+            if partner.get("query_fasta") and partner.get("query_chain"):
+                e.append(f"{where}: give query_fasta or query_chain, not both")
             _check_range(e, partner.get("length_range"), f"{where}.length_range")
             if layout in PAIRED_BY_ORGANISM:
                 pair_by = partner.get("pair_by", ["organism", "strain", "taxid"])

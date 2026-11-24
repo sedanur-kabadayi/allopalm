@@ -70,6 +70,28 @@ def plan(config, paths) -> StepPlan:
     )
 
 
+#: a warning threshold, not a limit; 0 turns it off
+DEFAULT_MAX_COMPLEX_LENGTH = 3000
+
+
+def complex_length(record) -> int:
+    """Residues in a multi-chain record (chains are joined with ':')."""
+    return sum(len(s) for s in record.seq.split(":"))
+
+
+def warn_if_oversized(records, limit: int) -> List[str]:
+    """Warn about complexes longer than ``limit`` residues; returns their ids."""
+    if not limit:
+        return []
+    too_long = [r.id for r in records if complex_length(r) > limit]
+    if too_long:
+        log.warning(
+            "%d complex(es) exceed complex.max_complex_length %d aa (longest %d): "
+            "they may not fit on one GPU. Raise the limit if yours does, or crop "
+            "a partner.", len(too_long), limit, max(complex_length(r) for r in records))
+    return too_long
+
+
 def chain_letters(n: int) -> List[str]:
     if n <= len(ascii_uppercase):
         return list(ascii_uppercase[:n])
@@ -186,6 +208,9 @@ def run(config, paths) -> StepResult:
         chain_map = [{"model_set": "complex", "model_id": r.id, "n_chains": 1,
                       "chain_order": "A=core", "core_chain": "A"} for r in records]
         log.info("monomeric polymerase: %d single-chain record(s)", len(records))
+
+    warn_if_oversized(records, int(config.get(
+        "complex.max_complex_length", DEFAULT_MAX_COMPLEX_LENGTH) or 0))
 
     complex_path = write_fasta(out_dir / OUT_COMPLEX, records)
 

@@ -1,0 +1,130 @@
+# Orthomyxoviridae -- scaffolded by scripts/new_family.py
+#
+# WHAT IS FILLED IN, AND HOW FAR TO TRUST IT
+#   verified from the Serratus 2021-07-01 alignments:
+#     reference.anchor_motif   SDD in 99% of 336 palmprints (CDD and SDN <1% each)
+#     taxon.palmdb_filter.serratus_msa (336 sOTUs)
+#   from the literature, NOT verified -- check these against NCBI before a run:
+#     taxon.length_range, hit_selection.length_range, every partner length_range
+#     and copies, and all require_annotation_any keyword lists.
+#
+# WHAT YOU MUST STILL SUPPLY
+#   reference.structure, reference.anchor_resnum, reference.sanity_check
+#   (species_string and palmcore_id default to 'auto' and are derived)
+#   The config fails validation until the last two are set. That is deliberate.
+
+run_name: orthomyxoviridae_2026
+
+taxon:
+  name: Orthomyxoviridae
+
+  palmdb_filter:
+    # sOTU ids are read from the Serratus alignment's headers. No hand-made list.
+    serratus_msa: data/serratus/msa/Orthomyxoviridae.fasta
+    label_sotu_tsv: data/palmdb/label_sotu.tsv
+    # Written by: python scripts/fetch_palmdb.py --palmcores --config <this file>
+    palmcore_fasta: data/palmdb/palmcore_orthomyxoviridae.faa
+    # Optional cross-check of those ids against PalmDB's own family labels.
+    # taxonomy_tsv: data/palmdb/u_tax.tsv
+    # taxonomy_check: warn
+
+  ncbi_query: >-
+    Orthomyxoviridae[Organism] AND (PB1[Protein Name] OR
+    RNA-dependent RNA polymerase[Protein Name]) AND 730:780[Sequence Length]
+  reference_fasta: data/ncbi/orthomyxoviridae_rdrp.faa
+  length_range: [730, 780]        # UNVERIFIED
+
+reference:
+  # ---- fill these in -------------------------------------------------------
+  structure: 7qtl               # influenza A/H7N9 heterotrimer, cryo-EM 2.48 A; PB1 = entity 2
+  chain: B                      # PB1; author numbering = SEQRES numbering (1-757)
+  # 'auto': step 002 picks the polymerase most similar to `structure`, and the
+  # palmcore matched to it. What it chose, and why, is written to
+  # results/<run>/s002_rdrp/reference_resolved.json. Pin either by setting
+  # species_string / rdrp_accession / palmcore_id here; a pinned value wins.
+  species_string: auto
+  palmcore_id: auto
+  # min_structure_identity: 0.90    # best match below this is an error
+
+  anchor_motif: SDD             # verified: SDD in 99% of 336 palmprints (CDD and SDN <1% each)
+  # anchor_resnum is the residue number of the motif's FIRST character, in the
+  # same numbering as reference_fasta. Read it off your reference sequence and
+  # confirm it against the literature.
+  anchor_resnum: 444            # SDD at SEQRES 444-446 in 7qtl chain B (only occurrence), observed in the map
+  # A second, independent residue. The derived frame is checked against it and
+  # the run aborts if they disagree. Do not skip it.
+  sanity_check: {resnum: 229, residue: K}   # read from 7qtl PB1 seq; CONFIRM against the literature
+  # If the motif occurs more than once, say which one is catalytic:
+  # anchor_occurrence: 1
+  # --------------------------------------------------------------------------
+
+complex:
+  layout: segmented
+  core_position: last
+  partners:
+    - name: PA
+      copies: 1
+      retrieval: mmseqs2
+      query_chain: A                    # PA, from reference.structure (7qtl)
+      length_range: [700, 740]          # UNVERIFIED
+      require_annotation_any: ['PA', 'P3', 'polymerase acidic']
+      pair_by: ['organism', 'strain', 'taxid']
+    - name: PB2
+      copies: 1
+      retrieval: mmseqs2
+      query_chain: C                    # PB2, from reference.structure (7qtl)
+      length_range: [740, 780]          # UNVERIFIED
+      require_annotation_any: ['PB2', 'polymerase basic 2']
+      pair_by: ['organism', 'strain', 'taxid']
+
+search:
+  engine: mmseqs2
+  database: data/db/orthomyxoviridae_nr
+  sensitivity: 7.5
+  max_seqs: 1000
+  evalue: 1.0e-10
+
+hit_selection:
+  min_identity_pct: 30
+  min_query_coverage_pct: 70
+  max_evalue: 1.0e-20
+  length_range: [730, 780]        # UNVERIFIED
+  require_annotation_any: ['PB1', 'polymerase basic 1', 'RNA-dependent RNA polymerase']
+  exclude_annotation_any: ["partial", "hypothetical", "putative"]
+  annotation_fallback: true
+  dedupe: {by: taxid, identity_threshold: 0.98, keep: longest}
+  max_per_taxid: 1
+  min_selected: 1
+
+pockets:
+  detectors: [fpocket, p2rank]
+  consensus_min_overlap: 0.30
+  min_probability: 0.30
+  p2rank_model: alphafold
+
+conservation:
+  aligner: mafft
+  mafft_args: "--auto"
+  pairwise_aligner: biopython
+  coverage_denominator: fixed
+
+ranking:
+  # Fitted to the coronavirus run. They WILL need re-tuning for Orthomyxoviridae.
+  min_rdrp_pct: 30
+  min_palm_pct: 12
+  min_avg_conservation: 80
+  max_gap: 8
+  weights: {avg_rdrp: 1, avg_palm: 2, avg_cons: 1}
+
+frustration:
+  csv: data/frustration/orthomyxoviridae_palmcore.csv
+  min_identity_pct: 90
+  min_highly_frustrated_pct: 50
+  min_coverage_pct: 50
+  flag_universal: true
+  index_direction: lower_is_more_frustrated
+
+external:
+  colabfold: {mode: submit}
+  fpocket: {mode: run}
+  p2rank: {mode: run}

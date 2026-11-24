@@ -53,6 +53,8 @@ IN_SELECTED = "s005_hits_selected.tsv"
 IN_SOURCES = "selected_sources.faa"
 OUT_TABLE = "partner_sequences.tsv"
 OUT_FASTA = "partners.faa"
+OUT_LOG = "s006_partner_log.tsv"
+LOG_FIELDS = ["partner", "core_id", "issue"]
 
 TABLE_FIELDS = [
     "core_id", "partner", "copies", "source_accession", "organism",
@@ -76,6 +78,36 @@ def _partner_spec(config, paths, partner: Dict) -> SearchSpec:
     )
 
 
+def partner_query(config, paths, partner: Dict, work: Path) -> Path:
+    """The FASTA a partner is searched with.
+
+    ``query_fasta`` is a file you maintain. ``query_chain`` instead reads the
+    sequence of that chain from ``reference.structure``, so a holoenzyme entry
+    (influenza: PA and PB2 beside PB1) needs no extra file. It is one sequence,
+    which is enough for a homology search; give ``query_fasta`` for a
+    multi-sequence query.
+    """
+    if partner.get("query_fasta"):
+        path = paths.resolve(partner["query_fasta"])
+        if not path.exists():
+            raise PipelineError(
+                f"query FASTA for partner {partner['name']!r} not found: {path}")
+        return path
+    chain = str(partner["query_chain"])
+    structure = str(config.get("reference.structure", "") or "")
+    if not structure or structure.upper().startswith("TODO"):
+        raise ValidationError(
+            f"partner {partner['name']!r} takes its query from chain {chain} of "
+            "reference.structure, which is not set")
+    from .pdb_frame import fetch_entity
+    entity = fetch_entity(structure, chain)
+    log.info("partner %s: query is chain %s of %s (%s, %d aa)", partner["name"],
+             chain, structure, entity.molecule_name or "unnamed", len(entity.sequence))
+    return write_fasta(work / "query_from_structure.faa", [FastaRecord(
+        id=f"{structure.lower()}_{chain}", seq=entity.sequence,
+        description=entity.molecule_name or "")])
+
+
 def plan(config, paths) -> StepPlan:
     step_dir = paths.step_dir(SPEC.number, create=False)
     partners = config.partners
@@ -88,9 +120,11 @@ def plan(config, paths) -> StepPlan:
             inputs.append(paths.resolve(partner["query_fasta"]))
     return StepPlan(
         inputs=inputs,
-        outputs=[step_dir / OUT_TABLE, step_dir / OUT_FASTA],
+        outputs=[step_dir / OUT_TABLE, step_dir / OUT_FASTA, step_dir / OUT_LOG],
         parameters={
             "layout": config.get("complex.layout"),
+            "query_structure": (config.get("reference.structure")
+                                if any(p.get("query_chain") for p in partners) else None),
             "partners": [{k: v for k, v in p.items() if k != "notes"} for p in partners],
         },
         tools=["mmseqs"],
@@ -166,18 +200,14 @@ def run(config, paths) -> StepResult:
     fasta_records: List[FastaRecord] = []
     counts: Dict[str, int] = {}
     unpaired_total = 0
+    log_rows: List[Dict] = []
 
     for partner in partners:
         name = partner["name"]
         copies = int(partner.get("copies", 1))
-        query_fasta = paths.resolve(partner["query_fasta"])
-        if not query_fasta.exists():
-            raise PipelineError(
-                f"query FASTA for partner {name!r} not found: {query_fasta}"
-            )
-
         spec = _partner_spec(config, paths, partner)
         work = ensure_dir(step_dir / name)
+        query_fasta = partner_query(config, paths, partner, work)
 
         if layout == "same_polyprotein":
             target = sources_path
@@ -202,6 +232,8 @@ def run(config, paths) -> StepResult:
             paired, unpaired = _pair_segmented(hits, core_rows, partner, name)
 
         unpaired_total += len(unpaired)
+        log_rows.extend({"partner": name, "core_id": "", "issue": reason}
+                        for reason in unpaired)
         for reason in unpaired[:5]:
             log.warning("partner %s: %s", name, reason)
         if len(unpaired) > 5:
@@ -245,6 +277,17 @@ def run(config, paths) -> StepResult:
     incomplete = sorted(c for c, found in per_core.items() if found != wanted)
     missing_entirely = sorted(set(core_rows) - set(per_core))
 
+    for core in incomplete:
+        for name in sorted(wanted - per_core[core]):
+            log_rows.append({"partner": name, "core_id": core,
+                             "issue": "no partner sequence recovered; this core is "
+                                      "left out of s007"})
+    for core in missing_entirely:
+        log_rows.append({"partner": "*", "core_id": core,
+                         "issue": "no partner sequence recovered; this core is "
+                                  "left out of s007"})
+    log_path = write_table(step_dir / OUT_LOG, log_rows, fieldnames=LOG_FIELDS)
+
     if incomplete:
         log.warning("%d core(s) are missing at least one partner: %s",
                     len(incomplete), ", ".join(incomplete[:6]))
@@ -265,7 +308,7 @@ def run(config, paths) -> StepResult:
 
     return StepResult(
         inputs=[selected_path, sources_path],
-        outputs=[table_path, fasta_path],
+        outputs=[table_path, fasta_path, log_path],
         parameters={"layout": layout,
                     "partners": [p["name"] for p in partners]},
         counts={

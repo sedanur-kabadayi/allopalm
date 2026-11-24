@@ -554,8 +554,15 @@ the `sanity_check` residue has to fall inside the region.
 
 ### Partner query FASTAs
 
-Step 006 searches each partner subunit with its own query sequences, so every
-entry in `complex.partners` needs a `query_fasta`. Build them from NCBI:
+Step 006 searches each partner subunit with its own query sequence, so every
+entry in `complex.partners` needs one of two things:
+
+- `query_chain: C` -- read the sequence of that chain from `reference.structure`.
+  When a holoenzyme entry exists this needs no file at all (influenza: 7QTL has
+  PA as chain A, PB1 as B and PB2 as C). It is a single sequence, enough for a
+  homology search; the chain id is the author chain id, as in `reference.chain`.
+- `query_fasta: path` -- a FASTA you maintain, for several query sequences or a
+  family with no complex in PDB. Build one from NCBI:
 
 ```bash
 python scripts/fetch_partner_queries.py --config config/coronaviridae.yaml --dry-run
@@ -568,6 +575,11 @@ OR-ed, because the same subunit is spelled differently by different submitters
 (influenza `PA` is `P3` in types C and D). A `.provenance.json` is written
 beside each FASTA with the exact Entrez query. A config with `partners: []`
 has nothing to do and the script says so.
+
+Step 006 also writes `s006_partner_log.tsv`: every pairing problem and every
+polymerase left out of step 007 for lack of a partner, so none drops out
+silently. Step 007 warns when a complex exceeds `complex.max_complex_length`
+(default 3000 aa; 0 turns it off). It is a warning, not a limit.
 
 Those keywords and length ranges are preset values and are **not verified**.
 If a length range matches nothing, the script aborts rather than leaving an

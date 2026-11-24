@@ -155,7 +155,8 @@ complex:
   #   - name: <PartnerName>
   #     copies: 1                      # how many chains of it in the complex
   #     retrieval: mmseqs2
-  #     query_fasta: data/queries/<family>_<partner>.faa
+  #     query_fasta: data/queries/<family>_<partner>.faa   # or:
+  #     query_chain: C        # read from reference.structure (author chain id)
   #     length_range: [<min>, <max>]   # sanity bound on the recovered region
   #     require_annotation_any: ["<keyword>"]
   #     # segmented layouts only: which fields pair a partner to its core
