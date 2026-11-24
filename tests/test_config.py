@@ -108,12 +108,18 @@ class TestValidation(unittest.TestCase):
         self.assertIn("anchor_motif", message)
         self.assertIn("anchor_resnum", message)
         self.assertIn("complex.layout", message)
-        self.assertIn("sanity_check", message)
 
-    def test_sanity_check_is_mandatory(self):
-        text = MINIMAL.replace(
-            "  sanity_check: {resnum: 50, residue: K}\n", "")
-        self.assertIn("sanity_check", self._invalid(text))
+    def test_a_missing_sanity_check_is_chosen_automatically(self):
+        """No longer an error: step 002 picks a residue the reference agrees on."""
+        text = MINIMAL.replace("  sanity_check: {resnum: 50, residue: K}\n", "")
+        with tempfile.TemporaryDirectory() as tmp:
+            load_config(write_config(Path(tmp), text))
+
+    def test_a_malformed_sanity_check_is_still_rejected(self):
+        text = MINIMAL.replace("{resnum: 50, residue: K}", "{resnum: fifty, residue: KK}")
+        message = self._invalid(text)
+        self.assertIn("sanity_check.resnum", message)
+        self.assertIn("sanity_check.residue", message)
 
     def test_partner_needs_a_query_fasta(self):
         text = MINIMAL.replace(

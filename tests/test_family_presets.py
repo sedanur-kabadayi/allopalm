@@ -205,17 +205,17 @@ class TestScaffolder(unittest.TestCase):
             code = module.main(list(argv))
         return code, out.getvalue() + err.getvalue()
 
-    def test_generated_config_fails_validation_until_the_frame_is_filled(self):
-        """The whole point: you cannot accidentally run an unverified frame."""
+    def test_a_generated_config_needs_nothing_filled_in(self):
+        """Structure, numbering and reference are 'auto'; a family name is enough."""
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "f.yaml"
-            code, _ = self.run_script("--family", "Flaviviridae", "--out", str(out))
+            code, text = self.run_script("--family", "Flaviviridae", "--out", str(out))
             self.assertEqual(code, 0)
-            with self.assertRaises(ConfigError) as ctx:
-                load_config(out)
-            message = str(ctx.exception)
-            self.assertIn("anchor_resnum", message)
-            self.assertIn("sanity_check", message)
+            config = load_config(out)
+            for key in ("structure", "anchor_resnum", "sanity_check",
+                        "species_string", "palmcore_id"):
+                self.assertEqual(config.get(f"reference.{key}"), "auto", key)
+            self.assertIn("nothing needs filling in", text)
 
     def test_filling_the_frame_makes_it_valid(self):
         with tempfile.TemporaryDirectory() as tmp:

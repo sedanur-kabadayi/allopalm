@@ -51,10 +51,12 @@ TEMPLATE = """\
 #     taxon.length_range, hit_selection.length_range, every partner length_range
 #     and copies, and all require_annotation_any keyword lists.
 #
-# WHAT YOU MUST STILL SUPPLY
-#   reference.structure, reference.anchor_resnum, reference.sanity_check
-#   (species_string and palmcore_id default to 'auto' and are derived)
-#   The config fails validation until the last two are set. That is deliberate.
+# NOTHING MUST BE SUPPLIED
+#   reference.structure, anchor_resnum, sanity_check, species_string and
+#   palmcore_id are all 'auto'. The structure is the best-resolved PDB chain of
+#   the family that carries the catalytic motif once; the numbering is read from
+#   it; step 002 records every choice in results/<run>/. Write a value here to
+#   pin it -- a pinned value always wins.
 
 run_name: {run_name}
 
@@ -82,25 +84,21 @@ taxon:
   length_range: [{lo}, {hi}]        # UNVERIFIED
 {extraction_block}
 reference:
-  # ---- fill these in -------------------------------------------------------
-  structure: TODO_PDB_ID
+  # 'auto' everywhere: derived from the family's best-resolved PDB structure and
+  # recorded in results/<run>/reference_structure.json and
+  # results/<run>/s002_rdrp/reference_resolved.json. A pinned value wins.
+  structure: auto
   chain: A
-  # 'auto': step 002 picks the polymerase most similar to `structure`, and the
-  # palmcore matched to it. What it chose, and why, is written to
-  # results/<run>/s002_rdrp/reference_resolved.json. Pin either by setting
-  # species_string / rdrp_accession / palmcore_id here; a pinned value wins.
   species_string: auto
   palmcore_id: auto
   # min_structure_identity: 0.90    # best match below this is an error
 
   anchor_motif: {motif}             # verified: {motif_provenance}
-  # anchor_resnum is the residue number of the motif's FIRST character, in the
-  # same numbering as reference_fasta. Read it off your reference sequence and
-  # confirm it against the literature.
-  # anchor_resnum: TODO
-  # A second, independent residue. The derived frame is checked against it and
-  # the run aborts if they disagree. Do not skip it.
-  # sanity_check: {{resnum: TODO, residue: TODO}}
+  # anchor_resnum is the author residue number of the motif's first residue in
+  # `structure`. A second, independent residue is checked against the reference
+  # polymerase and the run aborts if they disagree.
+  anchor_resnum: auto
+  sanity_check: auto
   # If the motif occurs more than once, say which one is catalytic:
   # anchor_occurrence: 1
   # --------------------------------------------------------------------------
@@ -341,12 +339,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     out.write_text(render(preset, msa_value, run_name, args.year))
 
     print(f"wrote {out}")
-    print("\nbefore this will run, fill in:")
-    print("  reference.structure          a PDB id for the family")
-    print("  (species_string and palmcore_id are 'auto': step 002 chooses them)")
-    print("  reference.anchor_resnum      the motif's first residue number")
-    print("  reference.sanity_check       an independent residue to verify the frame")
-    print(f"\nthen check it with:\n  python run_pipeline.py --config {out} --dry-run")
+    print("\nnothing needs filling in: the structure, numbering frame and reference are 'auto'.")
+    print(f"check it with:\n  python run_pipeline.py --config {out} --dry-run")
     return 0
 
 

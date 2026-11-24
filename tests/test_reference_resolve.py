@@ -55,10 +55,14 @@ class FakeConfig:
     def require(self, key):
         return self.values[key]
 
+    def set(self, key, value):
+        self.values[key] = value
+
 
 class FakePaths:
     def __init__(self, root):
         self.root = Path(root)
+        self.run_dir = self.root
 
     def step_dir(self, number, create=True):
         path = self.root / f"s{number:03d}"
@@ -207,7 +211,9 @@ class TestStepTwoResolution(unittest.TestCase):
 
     def config(self, **extra):
         values = dict(reference__structure="1abc", reference__chain="A",
-                      reference__species_string=AUTO, reference__palmcore_id=AUTO)
+                      reference__species_string=AUTO, reference__palmcore_id=AUTO,
+                      reference__anchor_resnum=10,
+                      reference__sanity_check={"resnum": 1, "residue": "M"})
         values.update(extra)
         return FakeConfig(**values)
 
@@ -301,11 +307,19 @@ complex:
             path.write_text(text)
             return load_config(path)
 
-    def test_auto_needs_a_structure(self):
+    def test_a_placeholder_structure_is_still_rejected(self):
         from virus_allostery.errors import ConfigError
         with self.assertRaises(ConfigError) as ctx:
-            self.load("  species_string: auto\n  palmcore_id: auto")
+            self.load("  structure: TODO_PDB_ID\n  species_string: auto\n  palmcore_id: auto")
         self.assertIn("reference.structure", str(ctx.exception))
+
+    def test_auto_structure_and_frame_validate(self):
+        """A family name is all that is needed: the structure is looked up."""
+        self.load("  structure: auto\n  species_string: auto\n  palmcore_id: auto\n"
+                  "  anchor_resnum: auto\n  sanity_check: auto")
+
+    def test_no_structure_at_all_means_auto(self):
+        self.load("  species_string: auto\n  palmcore_id: auto")
 
     def test_auto_with_a_structure_validates(self):
         self.load("  structure: 8tuf\n  species_string: auto\n  palmcore_id: auto")
@@ -333,3 +347,34 @@ complex:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPalmcoreSupportTieBreak(unittest.TestCase):
+    """Near-identical strains are equal stand-ins for the structure, not equal references."""
+
+    def setUp(self):
+        self.structure = protein(41, 400)
+        self.records = [record("A", mutate(self.structure, 0.020, 1)),      # 98.0%
+                        record("B", mutate(self.structure, 0.022, 2)),      # 97.8%
+                        record("C", mutate(self.structure, 0.200, 3))]      # 80%
+
+    def test_without_support_the_most_identical_wins(self):
+        self.assertEqual(resolve_reference_polymerase(self.structure, self.records).accession, "A")
+
+    def test_a_near_tie_goes_to_the_better_supported_one(self):
+        choice = resolve_reference_polymerase(
+            self.structure, self.records, support={"A": 40.0, "B": 98.8})
+        self.assertEqual(choice.accession, "B")
+        self.assertEqual(choice.tie_broken_from, "A")
+        self.assertIn("A", [c.id for c in choice.runners_up])
+
+    def test_a_clearly_worse_strain_is_never_chosen_for_its_support(self):
+        choice = resolve_reference_polymerase(
+            self.structure, self.records, support={"A": 40.0, "C": 100.0})
+        self.assertEqual(choice.accession, "A")
+        self.assertIsNone(choice.tie_broken_from)
+
+    def test_when_support_agrees_nothing_changes(self):
+        choice = resolve_reference_polymerase(
+            self.structure, self.records, support={"A": 99.0, "B": 50.0})
+        self.assertEqual((choice.accession, choice.tie_broken_from), ("A", None))

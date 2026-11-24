@@ -22,6 +22,7 @@ stop cleanly when the GPU is elsewhere.
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 from string import ascii_uppercase
 from typing import Dict, List
@@ -243,6 +244,13 @@ def run(config, paths) -> StepResult:
             f"colabfold_batch {out_dir / OUT_PALMCORE} "
             f"{step_dir / RESULTS_DIRNAME}/palmcore\n"
         ),
+        remote_body=(
+            "colabfold_batch " + " ".join(
+                shlex.quote(str(a)) for a in (config.get("external.colabfold.args", []) or []))
+            + " {inputs}/complex.fasta {results}/complex\n"
+            "colabfold_batch " + " ".join(
+                shlex.quote(str(a)) for a in (config.get("external.colabfold.args", []) or []))
+            + " {inputs}/palmcore.fasta {results}/palmcore\n"),
         instructions=[
             "Both FASTA files must be predicted: the complex models and the "
             "palmcore models. Step 010 intersects pockets found on both.",

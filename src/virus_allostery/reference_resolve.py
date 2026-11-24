@@ -136,6 +136,13 @@ class ReferenceChoice:
     identity: float
     coverage: float
     runners_up: List[Candidate] = field(default_factory=list)
+    #: set when palmcore support, not identity alone, decided between near-ties
+    tie_broken_from: Optional[str] = None
+
+
+#: candidates this close to the best identity are treated as equally good copies
+#: of the structure, and the one with the best palmcore match is preferred
+TIE_WINDOW = 0.03
 
 
 def resolve_reference_polymerase(
@@ -144,8 +151,17 @@ def resolve_reference_polymerase(
     *,
     organism_of=lambda description: "",
     min_identity: float = DEFAULT_MIN_IDENTITY,
+    support: Optional[Mapping[str, float]] = None,
+    tie_window: float = TIE_WINDOW,
 ) -> ReferenceChoice:
     """The pool record most similar to the structure's sequence.
+
+    ``support`` maps a record id to the best palmcore identity it received.
+    Strains within ``tie_window`` of the best identity are equally good stand-ins
+    for the structure (97.8% against 97.6% is noise), but not equally good
+    references: the palmcore used with the reference should actually belong to
+    it. Among such near-ties the best-supported one is taken. Without
+    ``support`` the most identical wins, as before.
 
     Raises ``ValidationError`` when the best match is below ``min_identity``:
     the frame is read off this sequence, so a distant relative is not a
@@ -164,6 +180,16 @@ def resolve_reference_polymerase(
     # a stable tie-break so two runs never disagree
     scored.sort(key=lambda c: (-round(c.identity, 6), -round(c.coverage, 6), c.id))
     best = scored[0]
+    tie_broken_from = None
+    if support is not None:
+        near = [c for c in scored if best.identity - c.identity <= tie_window]
+        pick = max(near, key=lambda c: (support.get(c.id, 0.0), round(c.identity, 6),
+                                        round(c.coverage, 6), c.id))
+        if pick.id != best.id:
+            tie_broken_from = best.id
+            scored.remove(pick)
+            scored.insert(0, pick)
+            best = pick
     if best.identity < min_identity:
         lines = "\n".join(
             f"    {c.id:<22} {c.identity:6.1%} identity, {c.coverage:5.1%} of the "
@@ -178,7 +204,7 @@ def resolve_reference_polymerase(
             "reference.rdrp_accession.")
     return ReferenceChoice(accession=best.id, organism=best.organism,
                            identity=best.identity, coverage=best.coverage,
-                           runners_up=scored[1:4])
+                           runners_up=scored[1:4], tie_broken_from=tie_broken_from)
 
 
 # --------------------------------------------------------------------------
@@ -259,6 +285,10 @@ class Resolved:
     palmcore_identity: Optional[float] = None
     runners_up: List[Dict] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
+    #: numbering frame read from the structure when the config says 'auto'
+    anchor_resnum: Optional[int] = None
+    sanity_resnum: Optional[int] = None
+    sanity_residue: Optional[str] = None
 
 
 def resolved_path(paths) -> Path:
@@ -304,3 +334,30 @@ def effective_reference(config, paths):
         if need_palm:
             palm = resolved.palmcore_id
     return accession, palm
+
+
+def apply_resolved_frame(config, paths) -> bool:
+    """Fill ``reference.anchor_resnum`` / ``sanity_check`` from step 002 when they are 'auto'.
+
+    Returns True if anything was filled. A value pinned in the config is left
+    alone.
+    """
+    anchor_auto = is_auto(config.get("reference.anchor_resnum", None))
+    sanity_auto = is_auto(config.get("reference.sanity_check", None))
+    if not (anchor_auto or sanity_auto):
+        return False
+    resolved = load_resolved(paths)
+    if anchor_auto:
+        if resolved.anchor_resnum is None:
+            raise PipelineError(
+                "reference.anchor_resnum is 'auto' but step 002 recorded none; "
+                "re-run it (--force 2)")
+        config.set("reference.anchor_resnum", int(resolved.anchor_resnum))
+    if sanity_auto:
+        if resolved.sanity_resnum is None or not resolved.sanity_residue:
+            raise PipelineError(
+                "reference.sanity_check is 'auto' but step 002 recorded none; "
+                "re-run it (--force 2)")
+        config.set("reference.sanity_check", {"resnum": int(resolved.sanity_resnum),
+                                              "residue": str(resolved.sanity_residue)})
+    return True

@@ -14,6 +14,11 @@ Each is configured with one of three modes:
 ``import``
     read results from a directory the user points at.
 
+``remote``
+    run it on another machine over SSH: copy the inputs there, run the tool
+    detached, wait, and copy the results back (see :mod:`remote`). The GPU
+    machine needs no copy of this pipeline.
+
 This module owns the mode dispatch, the job script and the completeness check.
 It does not know how to invoke any particular tool -- each step passes its own
 ``local_runner``, because fpocket's per-structure loop has nothing in common
@@ -53,6 +58,9 @@ class ExternalRequest:
     job_script_body: str = ""
     #: extra lines shown to the user when stopping
     instructions: List[str] = field(default_factory=list)
+    #: shell body for remote mode, with ``{inputs}`` and ``{results}`` standing
+    #: for directories relative to the remote working directory
+    remote_body: str = ""
 
 
 def _write_job_script(req: ExternalRequest, results_hint: Path) -> Path:
@@ -142,6 +150,20 @@ def obtain_results(config, paths, req: ExternalRequest) -> Path:
                 f"s{req.step:03d}: {req.tool} finished but its output is not usable: {reason}"
             )
         return default_out
+
+    if mode == "remote":
+        ok, _ = req.is_complete(default_out)
+        if ok:
+            log.info("s%03d: %s results already present at %s", req.step, req.tool, default_out)
+            return default_out
+        if not req.remote_body:
+            raise PipelineError(f"s{req.step:03d} has no remote command for {req.tool}")
+        from .remote import RemoteSettings, run_remote
+        return run_remote(
+            RemoteSettings.from_config(config, req.tool), tool=req.tool, step=req.step,
+            input_dir=req.input_dir, out_dir=default_out,
+            body=req.remote_body.format(inputs="inputs", results="results"),
+            is_complete=req.is_complete)
 
     if mode == "submit":
         ok, _ = req.is_complete(default_out)

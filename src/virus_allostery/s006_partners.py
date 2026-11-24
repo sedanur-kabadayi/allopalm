@@ -94,7 +94,8 @@ def partner_query(config, paths, partner: Dict, work: Path) -> Path:
                 f"query FASTA for partner {partner['name']!r} not found: {path}")
         return path
     chain = str(partner["query_chain"])
-    structure = str(config.get("reference.structure", "") or "")
+    from .structure_pick import effective_structure
+    structure, _ = effective_structure(config, paths)
     if not structure or structure.upper().startswith("TODO"):
         raise ValidationError(
             f"partner {partner['name']!r} takes its query from chain {chain} of "

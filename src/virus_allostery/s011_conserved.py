@@ -31,6 +31,7 @@ from typing import Dict, List, Optional, Set
 from .errors import PipelineError, ValidationError
 from .msa import Alignment, ColumnStats
 from .reference import frame_from_config, pick_reference
+from .reference_resolve import apply_resolved_frame
 from .reference_resolve import effective_reference
 from .stepbase import StepPlan, StepResult, main_for
 from .steps import step_by_number
@@ -185,6 +186,7 @@ def run(config, paths) -> StepResult:
             f"reference {reference.id} is not in {rdrp_msa_path.name}; the MSA "
             "and the mapping table disagree about which polymerases are included"
         )
+    apply_resolved_frame(config, paths)
     frame = frame_from_config(reference.seq, config, source_id=reference.id)
 
     aligned_reference = rdrp_alignment.ungapped(reference.id)

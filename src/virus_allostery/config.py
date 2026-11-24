@@ -34,7 +34,7 @@ VALID_ALIGNERS = {"mafft", "famsa"}
 VALID_ENGINES = {"mmseqs2", "blastp"}
 VALID_DEDUPE_BY = {"taxid", "identity"}
 VALID_DEDUPE_KEEP = {"longest", "best_evalue", "first_refseq"}
-VALID_MODES = {"run", "submit", "import"}
+VALID_MODES = {"run", "submit", "import", "remote"}
 VALID_DENOMINATORS = {"fixed", "covering"}
 
 #: Structural defaults.  Anything biological must come from the config file.
@@ -145,6 +145,14 @@ class Config:
                 return default
         return node
 
+    def set(self, dotted: str, value: Any) -> None:
+        """Set a value in memory (not in the file). Used to fill in derived fields."""
+        node = self._data
+        *parents, leaf = dotted.split(".")
+        for part in parents:
+            node = node.setdefault(part, {})
+        node[leaf] = value
+
     def require(self, dotted: str) -> Any:
         value = self.get(dotted)
         if value is None or (isinstance(value, str) and not value.strip()):
@@ -227,20 +235,26 @@ def validate(config: Config) -> None:
     elif not re.fullmatch(r"[ACDEFGHIKLMNPQRSTVWY]+", motif.upper()):
         e.append(f"reference.anchor_motif {motif!r} is not an amino-acid string")
 
+    from .reference_resolve import is_auto
+    # structure, anchor_resnum and sanity_check may be 'auto': they are then read
+    # from the best-resolved PDB chain of the family (see structure_pick)
     anchor_resnum = g("reference.anchor_resnum", None)
-    if not isinstance(anchor_resnum, int) or isinstance(anchor_resnum, bool) or anchor_resnum < 1:
+    if not is_auto(anchor_resnum) and (
+            not isinstance(anchor_resnum, int) or isinstance(anchor_resnum, bool)
+            or anchor_resnum < 1):
         e.append("reference.anchor_resnum must be a positive integer "
-                 "(residue number of the motif's first character)")
+                 "(residue number of the motif's first character), or 'auto'")
 
     # species_string and palmcore_id may be 'auto' (or absent): step 002 then
     # derives them. Deriving the polymerase needs the structure's sequence.
-    from .reference_resolve import is_auto
     species = g("reference.species_string", None)
     derives_polymerase = (is_auto(species) and not g("reference.rdrp_accession", None))
     if not is_auto(species) and not isinstance(species, str):
         e.append("reference.species_string must be a string, or 'auto'")
     structure = str(g("reference.structure", "") or "")
-    if derives_polymerase and (not structure or structure.upper().startswith("TODO")):
+    if is_auto(structure):
+        structure = "auto"
+    if derives_polymerase and structure.upper().startswith("TODO"):
         e.append("reference.structure is required: with species_string 'auto' the "
                  "reference polymerase is the one most similar to that structure "
                  "(or set species_string / rdrp_accession)")
@@ -251,9 +265,8 @@ def validate(config: Config) -> None:
         e.append("reference.min_structure_identity must be a fraction in (0, 1]")
 
     sanity = g("reference.sanity_check", None)
-    if sanity is None:
-        e.append("reference.sanity_check is required; without it a wrong numbering "
-                 "frame is silent")
+    if is_auto(sanity):
+        pass        # chosen in step 002 against the reference polymerase
     elif not isinstance(sanity, Mapping):
         e.append("reference.sanity_check must be a mapping {resnum: N, residue: X}")
     else:
@@ -440,6 +453,14 @@ def validate(config: Config) -> None:
             e.append(f"external.{tool}.mode {mode!r} must be one of {sorted(VALID_MODES)}")
         elif mode == "import" and not g(f"external.{tool}.results_dir", None):
             e.append(f"external.{tool}.results_dir is required when mode is 'import'")
+        elif mode == "remote":
+            if not g(f"external.{tool}.host", None):
+                e.append(f"external.{tool}.host is required when mode is 'remote' "
+                         "(an SSH host as named in ~/.ssh/config)")
+            gpus = g(f"external.{tool}.gpus", None)
+            if gpus is not None and (not isinstance(gpus, list) or not all(
+                    isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in gpus)):
+                e.append(f"external.{tool}.gpus must be a list of GPU indices, e.g. [2, 3]")
 
     if e:
         bullet = "\n  - ".join(e)

@@ -21,7 +21,7 @@ from typing import Dict, List, Optional
 
 from .errors import PipelineError, ValidationError
 from .reference import organism_of, pick_reference
-from .reference_resolve import (Resolved, is_auto, resolve_reference_palmcore,
+from .reference_resolve import (TIE_WINDOW, Resolved, is_auto, resolve_reference_palmcore,
                                 resolve_reference_polymerase, save_resolved,
                                 DEFAULT_MIN_IDENTITY, RESOLVED_FILE)
 from .search_engine import (HIT_COLUMNS, SearchSpec, best_hit_per_query,
@@ -131,7 +131,9 @@ def resolve_references(config, paths, rows: List[Dict]) -> Optional[Path]:
     pinned_palm = config.get("reference.palmcore_id", None)
     by_structure = pinned_accession is None and is_auto(species)
     palm_auto = is_auto(pinned_palm)
-    if not by_structure and not palm_auto:
+    anchor_auto = is_auto(config.get("reference.anchor_resnum", None))
+    sanity_auto = is_auto(config.get("reference.sanity_check", None))
+    if not by_structure and not palm_auto and not (anchor_auto or sanity_auto):
         return None
 
     pool: Dict[str, FastaRecord] = {}
@@ -147,21 +149,31 @@ def resolve_references(config, paths, rows: List[Dict]) -> Optional[Path]:
 
     notes: List[str] = []
     resolved_kwargs: Dict = {}
-    if by_structure:
+    entity = None
+    structure = chain = ""
+    if by_structure or anchor_auto or sanity_auto:
         from .pdb_frame import fetch_entity
-        structure = str(config.get("reference.structure", "") or "")
-        chain = str(config.get("reference.chain", "A") or "A")
+        from .structure_pick import effective_structure
+        structure, chain = effective_structure(config, paths)
         if not structure or structure.upper().startswith("TODO"):
             raise ValidationError(
                 "the reference polymerase is chosen by sequence similarity to "
                 "reference.structure, which is not set. Give a PDB id, or pin "
                 "reference.rdrp_accession.")
         entity = fetch_entity(structure, chain)
+    if by_structure:
         min_identity = float(config.get("reference.min_structure_identity",
                                         DEFAULT_MIN_IDENTITY))
+        support: Dict[str, float] = {}
+        for row in rows:
+            accession = row.get("matched_id") or ""
+            try:
+                support[accession] = max(support.get(accession, 0.0), float(row["pident"]))
+            except (KeyError, TypeError, ValueError):
+                continue
         choice = resolve_reference_polymerase(
             entity.sequence, records, organism_of=organism_of,
-            min_identity=min_identity)
+            min_identity=min_identity, support=support)
         reference_id, reference_seq = choice.accession, pool[choice.accession].seq
         rdrp_how = "structure"
         resolved_kwargs.update(
@@ -179,6 +191,11 @@ def resolve_references(config, paths, rows: List[Dict]) -> Optional[Path]:
                 f"the structure's own sequence is not in the pool; the closest is "
                 f"{choice.identity:.1%} identical. The numbering frame is checked "
                 "against this sequence in step 011.")
+        if choice.tie_broken_from:
+            notes.append(
+                f"{choice.tie_broken_from} was marginally closer to the structure, but "
+                f"{reference_id} (within {TIE_WINDOW:.0%}) has the better palmcore match, "
+                "so it is the reference.")
         if choice.runners_up and choice.runners_up[0].identity == choice.identity:
             notes.append(
                 f"{choice.runners_up[0].id} is equally identical; "
@@ -187,6 +204,38 @@ def resolve_references(config, paths, rows: List[Dict]) -> Optional[Path]:
         reference = pick_reference(records, config)
         reference_id, reference_seq = reference.id, reference.seq
         rdrp_how = "pinned" if pinned_accession else "species_string"
+
+    if anchor_auto or sanity_auto:
+        from .pdb_frame import locate_motif
+        from .structure_pick import choose_sanity
+        motif = str(config.require("reference.anchor_motif"))
+        positions = locate_motif(entity.sequence, motif)
+        occurrence = int(config.get("reference.anchor_occurrence", 1) or 1)
+        if not positions or occurrence > len(positions):
+            raise ValidationError(
+                f"{motif.upper()} is not in {structure.upper()} chain {chain}")
+        if len(positions) > 1 and not config.get("reference.anchor_occurrence", None):
+            raise ValidationError(
+                f"{motif.upper()} occurs {len(positions)} times in {structure.upper()} "
+                f"chain {chain}; set reference.anchor_occurrence to the catalytic one")
+        seqres_position = positions[occurrence - 1]
+        author = entity.author_at(seqres_position)
+        if author is None:
+            raise ValidationError(
+                f"{motif.upper()} is not modelled in {structure.upper()} chain {chain}, "
+                "so it has no residue number. Choose another structure.")
+        anchor = author if anchor_auto else int(config.get("reference.anchor_resnum"))
+        if sanity_auto:
+            sanity_resnum, sanity_residue = choose_sanity(
+                entity, seqres_position, anchor, reference_seq, motif)
+        else:
+            pinned = config.get("reference.sanity_check")
+            sanity_resnum, sanity_residue = int(pinned["resnum"]), str(pinned["residue"])
+        resolved_kwargs.update(anchor_resnum=anchor, sanity_resnum=sanity_resnum,
+                               sanity_residue=sanity_residue)
+        log.info("numbering frame from %s chain %s: %s at residue %d; sanity %s%d",
+                 structure.upper(), chain, motif.upper(), anchor, sanity_residue,
+                 sanity_resnum)
 
     if palm_auto:
         palm = resolve_reference_palmcore(rows, reference_id, reference_seq)
@@ -204,6 +253,8 @@ def resolve_references(config, paths, rows: List[Dict]) -> Optional[Path]:
 
     for note in notes:
         log.warning(note)
+    if structure and 'structure' not in resolved_kwargs:
+        resolved_kwargs.update(structure=structure, chain=chain)
     return save_resolved(paths, Resolved(
         rdrp_accession=reference_id, rdrp_how=rdrp_how, palmcore_id=palm_id,
         palmcore_how=palm_how, palmcore_identity=palm_identity, notes=notes,
