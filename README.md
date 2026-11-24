@@ -986,8 +986,9 @@ percentages.
 
 ## What changed from the original twelve steps
 
-The original folders are still in the repository, unmodified, so the two can be
-compared. Behaviour was preserved except where noted here.
+The original scripts are kept unmodified in [`legacy/`](legacy/), so the two can
+be compared; each step module's docstring names the one it was ported from.
+Behaviour was preserved except where noted here.
 
 ### Preserved exactly
 
