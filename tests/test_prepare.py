@@ -200,9 +200,10 @@ class TestInstallP2Rank(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, \
              mock.patch("virus_allostery.prepare.java_major", return_value=17):
             binary = prep.install_p2rank(Path(tmp), opener=self.opener(self.archive()))
-            link = Path(tmp) / "tools" / "bin" / "prank"
-            self.assertTrue(link.is_symlink())
-            self.assertEqual(link.resolve(), binary.resolve())
+            launcher = Path(tmp) / "tools" / "bin" / "prank"
+            self.assertTrue(launcher.exists())
+            self.assertFalse(launcher.is_symlink(), "a symlink breaks P2Rank's BASH_SOURCE")
+            self.assertIn(str(binary.resolve()), launcher.read_text())
             self.assertFalse((Path(tmp) / "tools" / "p2rank_2.5.1.tar.gz").exists())
 
     def test_old_java_is_refused_before_anything_is_downloaded(self):
@@ -279,3 +280,43 @@ class TestFamilyCommand(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPrankWrapper(unittest.TestCase):
+    """P2Rank finds its jars via BASH_SOURCE, so it cannot be reached by symlink."""
+
+    def test_the_launcher_is_a_wrapper_not_a_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            real = root / "tools" / "p2rank_2.5.1" / "prank"
+            real.parent.mkdir(parents=True)
+            real.write_text("#!/bin/sh\n")
+            wrapper = prep.link_prank(root, real)
+            self.assertFalse(wrapper.is_symlink())
+            self.assertIn(str(real.resolve()), wrapper.read_text())
+
+    def test_the_wrapper_leaves_p2rank_able_to_find_its_own_directory(self):
+        """The failure this guards against: ClassNotFoundException from a symlink."""
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            real = root / "tools" / "p2rank_2.5.1" / "prank"
+            real.parent.mkdir(parents=True)
+            # stands in for P2Rank: reports the directory it thinks it lives in
+            real.write_text('#!/bin/bash\ndirname "${BASH_SOURCE[0]}"\n')
+            real.chmod(0o755)
+            wrapper = prep.link_prank(root, real)
+            seen = subprocess.run([str(wrapper)], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(Path(seen).name, "p2rank_2.5.1")
+
+    def test_an_existing_launcher_is_replaced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            real = root / "tools" / "p2rank_2.5.1" / "prank"
+            real.parent.mkdir(parents=True)
+            real.write_text("#!/bin/sh\n")
+            stale = prep.tools_bin(root) / "prank"
+            stale.parent.mkdir(parents=True)
+            stale.symlink_to(real)
+            wrapper = prep.link_prank(root, real)
+            self.assertFalse(wrapper.is_symlink())

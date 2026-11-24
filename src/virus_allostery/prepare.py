@@ -142,12 +142,28 @@ def install_p2rank(project_root: Path, opener=urllib.request.urlopen) -> Path:
     if not binary.exists():
         raise PipelineError(f"{binary} not found after unpacking {asset['name']}")
     binary.chmod(binary.stat().st_mode | 0o111)
-    link = ensure_dir(tools_bin(project_root)) / "prank"
-    if link.is_symlink() or link.exists():
-        link.unlink()
-    link.symlink_to(binary)
+    link_prank(project_root, binary)
     add_tools_to_path(project_root)
     return binary
+
+
+def link_prank(project_root: Path, binary: Path) -> Path:
+    """Put ``prank`` on PATH as a wrapper, not a symlink.
+
+    P2Rank's own launcher works out where it is installed with
+    ``dirname "${BASH_SOURCE[0]}"`` and loads its jars from there. Through a
+    symlink that resolves to the symlink's own directory, so it looks for
+    ``tools/bin/bin/p2rank.jar`` and dies with ``ClassNotFoundException``. A
+    wrapper that execs the real path leaves ``BASH_SOURCE`` pointing at the real
+    script, which is what P2Rank needs.
+    """
+    wrapper = ensure_dir(tools_bin(project_root)) / "prank"
+    if wrapper.is_symlink() or wrapper.exists():
+        wrapper.unlink()
+    wrapper.write_text("#!/bin/sh\n"
+                       f'exec "{binary.resolve()}" "$@"\n')
+    wrapper.chmod(0o755)
+    return wrapper
 
 
 def ssh_reachable(host: str) -> bool:
