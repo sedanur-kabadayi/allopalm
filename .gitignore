@@ -1,6 +1,7 @@
 # pipeline output and local inputs (root only -- tests/data is committed)
 /results/
 /data/
+/tools/
 
 # python
 __pycache__/

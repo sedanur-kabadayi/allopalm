@@ -4,10 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "virus-allostery"
-version = "0.2.0"
+version = "0.3.0"
 description = "Conserved, druggable, allosterically-coupled pocket discovery on viral RNA-dependent RNA polymerases"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
+keywords = ["virology", "RdRp", "allostery", "pocket detection", "ColabFold", "P2Rank", "fpocket"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
 dependencies = [
     "PyYAML>=6.0",
     "numpy>=1.22",

@@ -1,0 +1,15 @@
+name: virus-allostery
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python>=3.10
+  - pip
+  # command-line tools the steps call
+  - mmseqs2
+  - mafft
+  - fpocket
+  - openjdk=17          # P2Rank; `--prepare` installs P2Rank itself into ./tools
+  - rsync               # copying ColabFold inputs and results to a GPU host
+  - pip:
+      - -e .

@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import logging
+import os
 import sys
 import time
 from datetime import datetime, timezone
@@ -40,7 +41,7 @@ def _now() -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="run_pipeline.py",
+        prog="virus-allostery",
         description="Find conserved, druggable, allosterically-coupled pockets "
                     "on a viral RNA-dependent RNA polymerase family.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -52,8 +53,24 @@ def build_parser() -> argparse.ArgumentParser:
             "  python run_pipeline.py --config config/coronaviridae.yaml --dry-run\n"
         ),
     )
+    parser.add_argument("--family", default=None,
+                        help="a viral family, e.g. Caliciviridae. Writes config/<family>.yaml "
+                             "if absent, fetches what the run needs, then runs: this and "
+                             "(for the GPU step) --gpu-host are all that is needed")
     parser.add_argument("--config", type=Path,
-                        help="pipeline config YAML (required, except with --list-steps)")
+                        help="pipeline config YAML (or give --family)")
+    parser.add_argument("--prepare", action="store_true",
+                        help="fetch missing data and tools before running (implied by --family)")
+    parser.add_argument("--prepare-only", action="store_true",
+                        help="fetch what is missing, report, and stop")
+    parser.add_argument("--email", default=os.environ.get("NCBI_EMAIL"),
+                        help="contact address for NCBI (or NCBI_EMAIL); asked for in a "
+                             "terminal if a fetch needs it and none is given")
+    parser.add_argument("--gpu-host", default=None, metavar="SSH_HOST",
+                        help="run ColabFold on this SSH host (as in ~/.ssh/config) instead "
+                             "of stopping for you to do it")
+    parser.add_argument("--gpus", default=None, metavar="N,N,...",
+                        help="GPU indices the remote job may use (default: any)")
     parser.add_argument("--from", dest="from_step", type=int, default=FIRST_STEP,
                         metavar="N", help=f"first step to run (default {FIRST_STEP})")
     parser.add_argument("--to", dest="to_step", type=int, default=LAST_STEP,
@@ -111,10 +128,61 @@ def _plan_for(module, spec: StepSpec, config, paths) -> StepPlan:
     return plan
 
 
+def _overrides(args: argparse.Namespace) -> Optional[dict]:
+    overrides: dict = {}
+    if args.run_name:
+        overrides["run_name"] = args.run_name
+    if args.gpu_host:
+        colabfold = {"mode": "remote", "host": args.gpu_host}
+        if args.gpus:
+            try:
+                colabfold["gpus"] = [int(g) for g in str(args.gpus).split(",") if g.strip()]
+            except ValueError:
+                raise PipelineError(f"--gpus must be a comma-separated list of integers, "
+                                    f"got {args.gpus!r}") from None
+        overrides["external"] = {"colabfold": colabfold}
+    return overrides or None
+
+
+def _config_for_family(args: argparse.Namespace) -> Path:
+    """``config/<family>.yaml`` under the project root, written if it is not there."""
+    from .family_presets import get_preset
+    from .scaffold import main as scaffold
+
+    preset = get_preset(args.family)
+    root = Path(args.project_root) if args.project_root else Path.cwd()
+    path = root / "config" / f"{preset.name.lower()}.yaml"
+    if path.exists():
+        print(f"using {path}")
+        return path
+    code = scaffold(["--family", args.family, "--out", str(path),
+                     "--serratus-dir", str(root / "data" / "serratus")])
+    if code != 0 or not path.exists():
+        raise PipelineError(f"could not write a config for {args.family}")
+    return path
+
+
+def _prepare(config, paths, args) -> int:
+    from .ncbi import resolve_email
+    from .prepare import prepare
+
+    report = prepare(config, paths, email=(args.email or (lambda: resolve_email())),
+                     dry_run=args.dry_run)
+    print("\nprepare:")
+    print(report.render())
+    print()
+    if report.blocked:
+        names = ", ".join(r["name"] for r in report.blocked)
+        print(f"cannot continue: {names} (see above)", file=sys.stderr)
+        return EXIT_FAILED
+    return EXIT_OK
+
+
 def run_pipeline(args: argparse.Namespace) -> int:
-    overrides = {"run_name": args.run_name} if args.run_name else None
-    config = load_config(args.config, overrides=overrides)
+    config = load_config(args.config, overrides=_overrides(args))
     paths = paths_for(config, project_root=args.project_root)
+    from .prepare import add_tools_to_path
+    add_tools_to_path(paths.project_root)
 
     if not args.dry_run:
         paths.run_dir.mkdir(parents=True, exist_ok=True)
@@ -122,6 +190,13 @@ def run_pipeline(args: argparse.Namespace) -> int:
         logging.DEBUG if args.verbose else logging.INFO,
         None if args.dry_run else paths.log_path,
     )
+
+    if args.prepare or args.prepare_only or args.family:
+        code = _prepare(config, paths, args)
+        if code != EXIT_OK or args.prepare_only:
+            return code
+        if not args.dry_run:
+            config = load_config(args.config, overrides=_overrides(args))
 
     specs = _selected_steps(args.from_step, args.to_step)
     forced = set(args.force or [])
@@ -144,7 +219,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
     manifest = Manifest.load(paths.manifest_path, config.run_name, config.fingerprint())
 
     for spec in specs:
-        reason = should_skip(spec, config)
+        reason = should_skip(spec, config, paths)
         if reason:
             log.info("%s %-22s SKIP  %s", spec.label, spec.slug, reason)
             if not args.dry_run:
@@ -229,9 +304,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.list_steps:
         _print_steps()
         return EXIT_OK
-    if args.config is None:
-        parser.error("--config is required")
+    if args.config is None and not args.family:
+        parser.error("give --family (or --config)")
     try:
+        if args.config is None:
+            args.config = _config_for_family(args)
         return run_pipeline(args)
     except ConfigError as err:
         print(f"\nconfiguration error:\n{err}\n", file=sys.stderr)

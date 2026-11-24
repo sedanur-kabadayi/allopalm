@@ -4,13 +4,39 @@ Finds conserved, druggable, allosterically-coupled pockets on viral
 RNA-dependent RNA polymerases, and annotates the final candidates with which of
 their conserved residues are also energetically frustrated.
 
-Everything family-specific lives in a YAML config. Pointing the pipeline at
-*Flaviviridae* NS5, *Picornaviridae* 3D<sup>pol</sup> or *Orthomyxoviridae* PB1
-is a config change, not a code change.
+Everything family-specific lives in a YAML config, and for a viral family the
+config writes itself. The only input is the family name:
 
 ```bash
-python run_pipeline.py --config config/coronaviridae.yaml
+git clone https://github.com/<you>/Virus-Allostery && cd Virus-Allostery
+conda env create -f environment.yml && conda activate virus-allostery
+
+virus-allostery --family Caliciviridae --gpu-host my-gpu-box
 ```
+
+That one command
+
+1. writes `config/caliciviridae.yaml` from the family presets;
+2. fetches what the run needs, listing each item first with its size: the
+   Serratus alignment, the PalmDB palmcores for the family, the NCBI polymerase
+   set (sampled by genus when the family is large), the search database, and
+   P2Rank;
+3. picks the reference structure itself: the best-resolved PDB chain of the
+   family that carries the catalytic motif once, with the numbering frame read
+   from it;
+4. runs the 13 steps, sending the ColabFold jobs to `my-gpu-box` over SSH and
+   copying the results back, with no manual copy.
+
+Every choice it makes is written to `results/<run>/`, and any of them can be
+pinned in the config. Re-running does nothing that is already done.
+
+What it cannot do for you: the **FrustraAI CSV** is produced outside this
+pipeline, so step 13 is skipped (with a message) until you add it; and a family
+with **no polymerase structure in the PDB** (*Astroviridae* today) stops with a
+clear message, because there is no numbering frame to read.
+
+Without `--gpu-host`, the run stops at step 7 with the ColabFold inputs and a
+job script, and `--resume` continues once you have the results.
 
 ---
 
@@ -32,44 +58,54 @@ python run_pipeline.py --config config/coronaviridae.yaml
 ## Install
 
 ```bash
-pip install -e .
+conda env create -f environment.yml     # Python, MMseqs2, MAFFT, fpocket, Java 17
+conda activate virus-allostery
 ```
 
-Python 3.9+. Runtime dependencies are PyYAML, numpy and Biopython. `openpyxl`
-is optional (`pip install -e '.[xlsx]'`) and only adds the coloured mapping
-spreadsheet; nothing in the pipeline reads it.
+or, if you already have the tools, `pip install -e .` (Python 3.10+; PyYAML,
+numpy and Biopython). Install from a clone, not from PyPI: `--prepare` calls the
+fetch scripts in `scripts/`. `openpyxl` is optional (`pip install -e '.[xlsx]'`)
+and only adds a coloured mapping spreadsheet.
 
-External tools, needed only by the steps that use them: **MMseqs2** (steps 002,
-004, 006), **MAFFT** or **FAMSA** (step 009), **fpocket** and **P2Rank** (step
-008), **ColabFold** (step 007). Any of the last four can run on another machine
-— see [External tools that run elsewhere](#external-tools-that-run-elsewhere).
+Needed by the steps that use them: **MMseqs2** (002, 004, 006), **MAFFT** (009),
+**fpocket** and **P2Rank** (008; `--prepare` installs P2Rank into `./tools`),
+and **ColabFold** (007), which normally lives on a GPU machine you reach over
+SSH — see [External tools that run elsewhere](#external-tools-that-run-elsewhere).
+For the GPU host, `ssh <host>` must work without a password, and `colabfold_batch`
+must be on the PATH there (or give `external.colabfold.setup`).
 
-The driver works from a source checkout without installing, too: `run_pipeline.py`
-puts `src/` on the path itself.
+`run_pipeline.py` also works from a plain checkout, without installing.
 
 ---
 
 ## Usage
 
 ```bash
-# everything
-python run_pipeline.py --config config/coronaviridae.yaml
+# the whole thing, from a family name
+virus-allostery --family Flaviviridae --gpu-host my-gpu-box --gpus 2,3
+
+# fetch what is missing and stop (add --dry-run to only list it)
+virus-allostery --config config/flaviviridae.yaml --prepare-only
+
+# an existing config, fetching what it needs first
+virus-allostery --config config/coronaviridae.yaml --prepare
 
 # pick up where a previous run stopped
-python run_pipeline.py --config config/coronaviridae.yaml --resume
+virus-allostery --config config/coronaviridae.yaml --resume
 
-# a range of steps
-python run_pipeline.py --config config/coronaviridae.yaml --from 10 --to 13
-
-# what would run, touching nothing
-python run_pipeline.py --config config/coronaviridae.yaml --dry-run
-
-# rerun one step even though it is cached
-python run_pipeline.py --config config/coronaviridae.yaml --resume --force 11
+# a range of steps; what would run; rerun one step
+virus-allostery --config config/coronaviridae.yaml --from 10 --to 13
+virus-allostery --config config/coronaviridae.yaml --dry-run
+virus-allostery --config config/coronaviridae.yaml --resume --force 11
 
 # the step registry
-python run_pipeline.py --list-steps
+virus-allostery --list-steps
 ```
+
+`python run_pipeline.py ...` and `python -m virus_allostery ...` are the same
+command. NCBI asks automated clients to identify themselves: pass `--email` or
+set `NCBI_EMAIL`, or be asked in a terminal; the address is used for that run
+only and is never written to a file.
 
 Any step also runs on its own:
 
@@ -150,31 +186,49 @@ ColabFold, fpocket and P2Rank each take a mode:
 
 ```yaml
 external:
-  colabfold: {mode: submit}
+  colabfold: {mode: remote, host: my-gpu-box, gpus: [2, 3]}
   fpocket:   {mode: run}
   p2rank:    {mode: run}
 ```
 
 - **`run`** — invoke it locally; results land under the step directory.
+- **`remote`** — run it on another machine over SSH (below). `--gpu-host` sets it.
 - **`submit`** — write the inputs and a job script, print what to run and where
   to put the results, and stop cleanly with exit code 3. Nothing crashes.
 - **`import`** — read results from `external.<tool>.results_dir`.
 
-A typical ColabFold cycle:
+### Running ColabFold on a GPU host
 
-```bash
-python run_pipeline.py --config config/coronaviridae.yaml
-# ... stops at s007 with exit 3 and a job script
+`remote` copies the inputs to the host, starts `colabfold_batch` there detached
+(`setsid nohup`), polls it, and copies the results back. Closing the laptop or
+pressing Ctrl-C does not stop the job; `--resume` finds it and carries on instead
+of starting a second one, and `colabfold_batch` itself skips predictions already
+done, so a crash on the far side also resumes.
 
-scp -r results/coronaviridae_2026/s007_complex_fasta/colabfold_input gpu-box:~/
-ssh gpu-box 'bash run_colabfold.sh'
-scp -r gpu-box:~/colabfold_out results/coronaviridae_2026/s007_complex_fasta/
-
-python run_pipeline.py --config config/coronaviridae.yaml --resume
+```yaml
+external:
+  colabfold:
+    mode: remote
+    host: my-gpu-box                    # as in ~/.ssh/config; must not ask for a password
+    remote_dir: ~/virus_allostery/run1  # default: ~/virus_allostery/<run_name>
+    gpus: [2, 3, 4, 5]                  # the least-loaded of these is used; default: any
+    setup: ["source ~/miniforge3/etc/profile.d/conda.sh", "conda activate colabfold"]
+    poll_seconds: 60
+    timeout_hours: 72
 ```
 
-In `submit` mode the step checks for results first, so `--resume` continues
-through it once they are in place.
+Only `ssh`, `rsync` and `colabfold_batch` are needed; the host does not need a copy
+of this pipeline. Status and the log are kept in `remote_dir` (`.colabfold.status`,
+`colabfold.log`).
+
+### Manual cycle (`submit` mode)
+
+```bash
+virus-allostery --config config/coronaviridae.yaml
+# ... stops at s007 with exit 3 and a job script
+# run the job script where ColabFold is, put the results in colabfold_out/
+virus-allostery --config config/coronaviridae.yaml --resume
+```
 
 ---
 
@@ -337,18 +391,17 @@ against `fixed`.
 ### The short path
 
 ```bash
-python scripts/fetch_serratus_trees.py          # once: 27 MB, 97 clade alignments
-python scripts/new_family.py --list             # what the preset table knows
-python scripts/new_family.py --family Flaviviridae
-python run_pipeline.py --config config/flaviviridae.yaml --dry-run
+virus-allostery --family Flaviviridae --dry-run     # writes the config, lists what it would fetch
+virus-allostery --family Flaviviridae --gpu-host my-gpu-box
 ```
 
-`new_family.py` scaffolds a config from
+`virus-allostery --family X` scaffolds a config from
 `src/virus_allostery/data/families.yaml`, which carries the known architecture
 for 23 families: catalytic motif, partner layout, annotation keywords, and
-which Serratus alignment supplies the sOTU ids. **Nothing in `src/` branches on
-a family name** — the presets only pre-fill a config you then review, so an
-unlisted family is still just a config you write by hand.
+which Serratus alignment supplies the sOTU ids. `python scripts/new_family.py
+--list` shows what the table knows. **Nothing in `src/` branches on a family
+name** — the presets only pre-fill a config, so an unlisted family is still just
+a config you write by hand.
 
 Two things about that table are worth knowing before trusting it:
 
@@ -357,12 +410,19 @@ Two things about that table are worth knowing before trusting it:
 `provenance` line (Coronaviridae: *SDD in 95% of 81 palmprints*). Everything
 else — length ranges, partner copy numbers, annotation keywords — comes from
 the literature and is marked `UNVERIFIED` in the generated config. Those are
-exactly the fields that silently reject every hit when wrong.
+exactly the fields that silently reject every hit when wrong: for influenza,
+every one of the PB1, PA and PB2 ranges in the literature turned out too narrow
+and would have dropped whole genera. Count at NCBI per range before a long run.
 
-**The generated config does not validate until you fill in the frame.**
-`reference.anchor_resnum` and `reference.sanity_check` are left blank on
-purpose, because a plausible-looking wrong number there shifts every residue
-downstream in silence. `--dry-run` tells you precisely what is missing.
+**The structure and numbering frame are derived, not supplied.**
+`reference.structure`, `anchor_resnum` and `sanity_check` are all `auto`. The
+structure is the best-resolved PDB chain of the family (RCSB, by taxonomy
+lineage) that carries `anchor_motif` exactly once, inside the modelled part of
+the chain; the anchor is that motif's own author residue number; and the sanity
+residue is a second residue, far from the motif, that the reference polymerase
+also has where the numbering predicts. If none agrees the run stops. The choice
+and the structures passed over are in `results/<run>/reference_structure.json`
+and `s002_rdrp/reference_resolved.json`. Pin any of the three to override it.
 
 ### Where the sOTU ids come from
 
@@ -411,8 +471,13 @@ being handed the wrong sequence, and they only work when the number comes from
 somewhere *other* than the sequence being numbered. Read off the sequence
 itself, the offset is `+1` by construction and the check verifies nothing.
 
-The config already names a structure, and PDB author residue numbering is that
-independent source:
+PDB author residue numbering is that independent source, and with
+`anchor_resnum: auto` and `sanity_check: auto` (what the scaffold writes) step
+002 reads it for you: the anchor from the structure, the sanity residue from
+whichever far-away residue the reference polymerase also has at the predicted
+position. Any constant offset between the two numberings is fine; what stops the
+run is an insertion or deletion that makes none of the candidates agree. To look
+at or pin the values by hand, `derive_frame.py` does the same thing on its own:
 
 ```bash
 python scripts/derive_frame.py --config config/coronaviridae.yaml
@@ -624,10 +689,10 @@ cp config/_template.yaml config/flaviviridae.yaml
    `3D polymerase`, `PB1`.
 3. **`taxon.length_range`** — ~460 aa for 3D<sup>pol</sup>, ~760 for PB1, ~900
    for NS5, ~930 for nsp12.
-4. **`reference`** — give a PDB `structure` and `chain`; the polymerase and
-   palmcore are then derived. `anchor_motif` comes from the preset, and
-   `scripts/derive_frame.py --write` fills `anchor_resnum` and `sanity_check`
-   from the structure's author numbering. If the frame and the reference
+4. **`reference`** — nothing, normally: `structure`, `anchor_resnum`,
+   `sanity_check`, `species_string` and `palmcore_id` are all `auto`. Pin a
+   `structure` and `chain` to choose the structure yourself, or give the numbers
+   (`scripts/derive_frame.py` prints them). If the frame and the reference
    sequence disagree the run aborts, which is the point of having both.
 5. **`complex`** — see below.
 6. **`hit_selection.require_annotation_any`** — the family's own vocabulary. If

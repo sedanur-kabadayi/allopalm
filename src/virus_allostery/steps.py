@@ -64,8 +64,11 @@ STEPS: List[StepSpec] = [
              "Conserved pocket residues"),
     StepSpec(12, "rank_pockets", "s012_rank_pockets",
              "Final filtering and ranking of pocket regions"),
+    # FrustraAI is run outside this pipeline and there is nothing to download, so
+    # the step runs when its CSV is present and is skipped, loudly, when it is not.
     StepSpec(13, "frustration", "s013_frustration",
-             "Frustration x conservation, merged into the ranked pockets"),
+             "Frustration x conservation, merged into the ranked pockets",
+             skip_when="no_frustration_csv"),
 ]
 
 STEPS_BY_NUMBER: Dict[int, StepSpec] = {s.number: s for s in STEPS}
@@ -82,8 +85,12 @@ def step_by_number(number: int) -> StepSpec:
         raise PipelineError(f"no such step: {number} (known steps: {known})") from None
 
 
-def should_skip(spec: StepSpec, config) -> Optional[str]:
-    """Return a human-readable reason to skip this step, or None."""
+def should_skip(spec: StepSpec, config, paths=None) -> Optional[str]:
+    """Return a human-readable reason to skip this step, or None.
+
+    ``paths`` is needed only for the rules that look at files; without it those
+    steps are assumed to run.
+    """
     if spec.skip_when == "no_partners":
         partners = config.get("complex.partners", []) or []
         if not partners:
@@ -91,4 +98,12 @@ def should_skip(spec: StepSpec, config) -> Optional[str]:
                 return "config declares no partners (monomeric polymerase)"
             return ("config declares no partners; this step only feeds "
                     "partner retrieval (step 006)")
+    if spec.skip_when == "no_frustration_csv" and paths is not None:
+        configured = config.get("frustration.csv", None)
+        if config.get("frustration.required", False):
+            return None                     # run it, and fail loudly if the file is missing
+        if not configured or not paths.resolve(configured).exists():
+            return ("no FrustraAI CSV" + (f" at {configured}" if configured else "")
+                    + ": the ranking from step 012 is final. Add the CSV (and "
+                      "re-run with --from 13) to merge frustration into it.")
     return None

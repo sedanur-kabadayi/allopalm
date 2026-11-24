@@ -158,9 +158,9 @@ class TestConfig(unittest.TestCase):
         self.assertIn("host", str(ctx.exception))
 
     def test_remote_with_a_host_loads_and_gets_a_run_specific_directory(self):
-        config = self.load("    mode: remote\n    host: gpuext\n    gpus: [2, 3]\n")
+        config = self.load("    mode: remote\n    host: gpubox\n    gpus: [2, 3]\n")
         s = RemoteSettings.from_config(config, "colabfold")
-        self.assertEqual((s.host, s.gpus), ("gpuext", [2, 3]))
+        self.assertEqual((s.host, s.gpus), ("gpubox", [2, 3]))
         self.assertIn("unit_test", s.remote_dir)
 
     def test_gpus_must_be_indices(self):
