@@ -232,6 +232,12 @@ pockets:
   detectors: [fpocket, p2rank]
   consensus_min_overlap: 0.30          # P2Rank residues also seen by fpocket
   min_probability: 0.30                # P2Rank probability floor
+  # ColabFold writes five models per sequence. The pocket percentages in step
+  # 011 are a share OF MODELS and the ranking thresholds were fitted against one
+  # model per sequence, so 'all' changes what those thresholds mean.
+  #   rank_001  the top-ranked model of each sequence (default)
+  #   all       every model ColabFold wrote
+  models: rank_001
   p2rank_model: alphafold              # predicted structures are not crystals
 
 # --------------------------------------------------------------------------

@@ -212,7 +212,7 @@ Results go to `results/<run_name>/sNNN_<name>/`.
 | 005 | `s005_select_hits` | Deterministic hit selection with a rejection log |
 | 006 | `s006_partners` | Partner subunit retrieval, one search per configured partner |
 | 007 | `s007_complex_fasta` | ColabFold input FASTA, and the ColabFold boundary |
-| 008 | `s008_parse_pockets` | fpocket and P2Rank pockets parsed to CSV |
+| 008 | `s008_parse_pockets` | fpocket and P2Rank pockets parsed to CSV, on the top-ranked model of each sequence |
 | 009 | `s009_align` | Palmcore↔polymerase alignment, residue mapping, and the two MSAs |
 | 010 | `s010_consensus` | Consensus pockets (fpocket ∩ P2Rank) |
 | 011 | `s011_conserved` | Conserved pocket residues |
@@ -220,6 +220,22 @@ Results go to `results/<run_name>/sNNN_<name>/`.
 | 013 | `s013_frustration` | Frustration × conservation, merged into the ranked pockets |
 
 Step 006 is skipped automatically when `complex.partners` is empty.
+
+**How many models step 008 sees.** ColabFold writes five models per sequence.
+The pocket percentages in step 011 are a share *of models*, and the ranking
+thresholds were fitted against one model per sequence, so feeding all five
+silently changes what `min_rdrp_pct` and `min_palm_pct` mean. `pockets.models`
+decides:
+
+```yaml
+pockets:
+  models: rank_001     # the top-ranked model of each sequence (default)
+  # models: all        # every model ColabFold wrote
+```
+
+`rank_001` also keeps the detectors' work to a fifth, and prefers the
+Amber-relaxed copy when `--amber` wrote one, so a relaxed/unrelaxed pair is
+never counted twice.
 
 Every module exposes the same pair of functions:
 

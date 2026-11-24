@@ -232,3 +232,53 @@ class TestModelIdFromFilename(unittest.TestCase):
 
     def test_an_unknown_name_matches_nothing(self):
         self.assertIsNone(self.match("somethingelse_unrelaxed_rank_001"))
+
+
+class TestSelectStructures(unittest.TestCase):
+    """ColabFold writes five models per sequence; the thresholds assume one."""
+
+    def paths(self, *names):
+        return [Path("/out") / n for n in names]
+
+    def five_models(self, model):
+        return self.paths(*[f"{model}_unrelaxed_rank_{i:03d}_alphafold2_ptm_"
+                            f"model_{i}_seed_000.pdb" for i in range(1, 6)])
+
+    def select(self, pdbs, keep="rank_001"):
+        from virus_allostery.s008_parse_pockets import select_structures
+        return [p.name for p in select_structures(pdbs, keep)]
+
+    def test_only_the_top_ranked_model_of_each_sequence_is_kept(self):
+        pdbs = self.five_models("BFF46955.1") + self.five_models("u7564")
+        kept = self.select(pdbs)
+        self.assertEqual(len(kept), 2)
+        self.assertTrue(all("_rank_001_" in n for n in kept), kept)
+
+    def test_all_keeps_every_model(self):
+        pdbs = self.five_models("BFF46955.1")
+        self.assertEqual(len(self.select(pdbs, "all")), 5)
+
+    def test_a_relaxed_and_an_unrelaxed_copy_are_not_counted_twice(self):
+        """--amber writes both; they are the same prediction."""
+        pdbs = self.paths("u944_unrelaxed_rank_001_model_1_seed_000.pdb",
+                          "u944_relaxed_rank_001_model_1_seed_000.pdb")
+        kept = self.select(pdbs)
+        self.assertEqual(kept, ["u944_relaxed_rank_001_model_1_seed_000.pdb"])
+
+    def test_a_dotted_accession_groups_correctly(self):
+        kept = self.select(self.five_models("YP_009725307.1"))
+        self.assertEqual(len(kept), 1)
+        self.assertTrue(kept[0].startswith("YP_009725307.1_"))
+
+    def test_sharded_directories_do_not_split_a_sequence(self):
+        from virus_allostery.s008_parse_pockets import select_structures
+        pdbs = [Path("/out/complex/00") / p.name for p in self.five_models("u7564")]
+        self.assertEqual(len(select_structures(pdbs)), 1)
+
+    def test_a_structure_with_no_rank_in_its_name_is_kept(self):
+        self.assertEqual(self.select(self.paths("handmade.pdb")), ["handmade.pdb"])
+
+    def test_an_unknown_setting_is_an_error(self):
+        from virus_allostery.errors import ValidationError
+        with self.assertRaises(ValidationError):
+            self.select(self.paths("a.pdb"), "best")

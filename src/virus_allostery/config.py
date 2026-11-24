@@ -446,6 +446,11 @@ def validate(config: Config) -> None:
         if value is not None and not (_is_number(value) and 0 <= value <= 100):
             e.append(f"frustration.{key} must be a percentage in 0..100")
 
+    models = g("pockets.models", "rank_001")
+    if models not in ("rank_001", "all"):
+        e.append(f"pockets.models {models!r} must be 'rank_001' (the top-ranked "
+                 "ColabFold model of each sequence) or 'all'")
+
     # -- external tool boundary -------------------------------------------
     for tool in ("colabfold", "fpocket", "p2rank"):
         mode = g(f"external.{tool}.mode", "run")

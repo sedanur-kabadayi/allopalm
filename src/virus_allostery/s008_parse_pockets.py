@@ -12,6 +12,7 @@ Residue strings keep the original shapes, because step 010 parses them:
 
 from __future__ import annotations
 
+import re
 import csv
 import shutil
 from pathlib import Path
@@ -56,10 +57,70 @@ def plan(config, paths) -> StepPlan:
         outputs=outputs,
         parameters={
             "detectors": detectors,
+            "models": config.get("pockets.models", "rank_001"),
             "p2rank_model": config.get("pockets.p2rank_model", "alphafold"),
         },
         tools=tools,
     )
+
+
+#: how many of ColabFold's models per sequence the detectors see
+MODEL_CHOICES = ("rank_001", "all")
+RANK_RE = re.compile(r"_rank_(\d+)")
+
+
+def model_group(path: Path) -> str:
+    """The sequence a predicted structure belongs to, from its filename.
+
+    ``BFF46955.1_unrelaxed_rank_003_..._seed_000.pdb`` -> ``BFF46955.1``.
+    """
+    head = path.name.split("_rank_")[0]
+    for tag in ("_unrelaxed", "_relaxed"):
+        if head.endswith(tag):
+            return head[: -len(tag)]
+    return head
+
+
+def select_structures(pdbs: Sequence[Path], keep: str = "rank_001") -> List[Path]:
+    """The structures the pocket detectors should see.
+
+    ColabFold writes five models per sequence by default. The pocket
+    percentages in step 011 are a share *of models*, and the ranking thresholds
+    were fitted against one model per sequence, so taking all five silently
+    changes what the thresholds mean. ``rank_001`` keeps the top-ranked model of
+    each sequence -- preferring the Amber-relaxed copy when ``--amber`` produced
+    one, so the pair is never counted twice.
+    """
+    if keep not in MODEL_CHOICES:
+        raise ValidationError(
+            f"pockets.models {keep!r} must be one of {list(MODEL_CHOICES)}")
+    if keep == "all":
+        return sorted(pdbs)
+
+    def sort_key(path: Path):
+        match = RANK_RE.search(path.name)
+        rank = int(match.group(1)) if match else 0
+        return (rank, 0 if "_relaxed_" in path.name else 1, path.name)
+
+    best: Dict[str, Path] = {}
+    for path in sorted(pdbs):
+        group = model_group(path)
+        if group not in best or sort_key(path) < sort_key(best[group]):
+            best[group] = path
+    return sorted(best.values())
+
+
+def structures_for(input_dir: Path, config) -> List[Path]:
+    """Every predicted structure under ``input_dir``, filtered by ``pockets.models``."""
+    found = list(input_dir.rglob("*.pdb"))
+    if not found:
+        raise PipelineError(f"no .pdb files under {input_dir}")
+    keep = str(config.get("pockets.models", "rank_001"))
+    chosen = select_structures(found, keep)
+    if len(chosen) < len(found):
+        log.info("%d of %d predicted structure(s): the top-ranked model of each "
+                 "sequence (pockets.models: %s)", len(chosen), len(found), keep)
+    return chosen
 
 
 # --------------------------------------------------------------------------
@@ -100,9 +161,7 @@ def load_chain_map(path: Path) -> Dict[str, Dict[str, str]]:
 def _fpocket_runner(config):
     def run_fpocket(input_dir: Path, out_dir: Path) -> None:
         require_tool("fpocket", why="external.fpocket.mode is 'run'")
-        structures = sorted(input_dir.rglob("*.pdb"))
-        if not structures:
-            raise PipelineError(f"no .pdb files under {input_dir}")
+        structures = structures_for(input_dir, config)
         extra = [str(a) for a in (config.get("external.fpocket.args", []) or [])]
         for pdb in structures:
             local = out_dir / pdb.name
@@ -117,9 +176,7 @@ def _fpocket_runner(config):
 def _p2rank_runner(config):
     def run_p2rank(input_dir: Path, out_dir: Path) -> None:
         require_tool("prank", why="external.p2rank.mode is 'run'")
-        structures = sorted(input_dir.rglob("*.pdb"))
-        if not structures:
-            raise PipelineError(f"no .pdb files under {input_dir}")
+        structures = structures_for(input_dir, config)
         model = str(config.get("pockets.p2rank_model", "alphafold"))
         extra = [str(a) for a in (config.get("external.p2rank.args", []) or [])]
         for pdb in structures:
