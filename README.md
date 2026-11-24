@@ -552,6 +552,20 @@ Picornaviridae, Flaviviridae and Caliciviridae keep it, being far too large. And
 so and skips the +1 offset test for a reference cut out of a polyprotein, and
 the `sanity_check` residue has to fall inside the region.
 
+### Large families: the NCBI query is sampled by genus
+
+`build_database.py` matches each polymerase name in the protein-name field **or**
+the record title: `[Protein Name]` is an exact phrase, so `PB1` found 332 of about
+204,000 influenza PB1 records (nearly all are named "polymerase PB1"). A query that
+matches more than `--max-records` (default 5000) is not truncated. NCBI lists newest
+first, so "the first 5000" would be one outbreak, and influenza A alone is 88% of the
+family. Instead the genera under `taxon.name` are read from NCBI Taxonomy, each gets
+the same quota (300, or `max_records / genera` if that is smaller), a small genus is
+taken whole, and records in no listed genus form a stratum of their own. The quota is
+drawn from evenly spaced blocks of the result list. Per-genus counts are written to
+the provenance file. Set `taxon.ncbi_query: auto` to rebuild the query from
+`hit_selection.require_annotation_any` and the length range.
+
 ### Partner query FASTAs
 
 Step 006 searches each partner subunit with its own query sequence, so every

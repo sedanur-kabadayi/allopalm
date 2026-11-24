@@ -71,9 +71,13 @@ taxon:
     # taxonomy_tsv: data/palmdb/u_tax.tsv
     # taxonomy_check: warn
 
+  # Built by ncbi.build_query: each name is matched as a protein name OR in the
+  # record title (influenza PB1 is named "polymerase PB1", which the exact
+  # protein-name phrase "PB1" misses). A query over the record limit is sampled
+  # by genus automatically; set this to 'auto' to rebuild it from
+  # hit_selection.require_annotation_any.
   ncbi_query: >-
-    {family}[Organism] AND ({rdrp_name}[Protein Name] OR
-    RNA-dependent RNA polymerase[Protein Name]) AND {q_lo}:{q_hi}[Sequence Length]
+    {ncbi_query}
   reference_fasta: data/ncbi/{slug}_rdrp.faa
   length_range: [{lo}, {hi}]        # UNVERIFIED
 {extraction_block}
@@ -257,6 +261,8 @@ def render(preset, msa: str, run_name: str, year: str) -> str:
 
     return TEMPLATE.format(
         extraction_block=extraction_block, q_lo=q_lo, q_hi=q_hi,
+        ncbi_query=build_query(preset.name, [preset.rdrp_name, "RNA-dependent RNA polymerase"],
+                               [q_lo, q_hi]),
         database_lines=database_lines, extract_lines=extract_lines,
         family=preset.name, run_name=run_name, slug=slug, msa=msa,
         rdrp_name=preset.rdrp_name, motif=preset.anchor_motif,

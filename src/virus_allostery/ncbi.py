@@ -25,6 +25,12 @@ log = get_logger("ncbi")
 BATCH = 200
 RETRIES = 3
 
+#: records taken from each genus; a genus with fewer is taken whole
+DEFAULT_PER_GENUS = 300
+#: records per efetch block when sampling a long result list
+SAMPLE_BLOCK = 50
+MIN_PER_GENUS = 10
+
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -61,6 +67,26 @@ def resolve_email(given: Optional[str] = None, *, attempts: int = 3) -> Optional
     return None
 
 
+#: names shorter than this are matched as a protein name only. In a record
+#: title a two-letter word ("PA") turns up in unrelated places.
+MIN_TITLE_NAME = 3
+
+
+def name_clause(name: str) -> str:
+    """Match a protein name in the protein-name field or in the record title.
+
+    ``[Protein Name]`` is an exact-phrase match, so ``PB1`` finds only records
+    named exactly "PB1" -- 332 of about 204,000 influenza PB1 records, because
+    nearly all are named "polymerase PB1". The title holds the name in whatever
+    wording the submitter used. The two are OR-ed, so everything the
+    protein-name match found is still found.
+    """
+    name = name.strip()
+    if len(name) < MIN_TITLE_NAME:
+        return f'"{name}"[Protein Name]'
+    return f'"{name}"[Protein Name] OR "{name}"[Title]'
+
+
 def build_query(taxon: str, protein_names: List[str],
                 length_range: Optional[List[int]] = None,
                 extra: str = "") -> str:
@@ -76,7 +102,7 @@ def build_query(taxon: str, protein_names: List[str],
             "at least one protein name is required; without it the query would "
             "return every protein in the taxon"
         )
-    names = " OR ".join(f'"{n}"[Protein Name]' for n in protein_names)
+    names = " OR ".join(name_clause(n) for n in protein_names)
     query = f'"{taxon}"[Organism] AND ({names})'
     if length_range:
         lo, hi = length_range
@@ -126,8 +152,13 @@ def fetch_protein_records(query: str, email: str, out_path, *,
                           api_key: Optional[str] = None,
                           max_sequences: Optional[int] = None,
                           max_records: Optional[int] = None,
+                          taxon: Optional[str] = None,
+                          per_genus: int = DEFAULT_PER_GENUS,
                           sleep: float = 0.4) -> Dict[str, object]:
     """Run an Entrez search and write the matching proteins as FASTA.
+
+    A query over ``max_records`` is refused unless ``taxon`` is given, in which
+    case it is sampled by genus (:func:`fetch_stratified`).
 
     Returns a small provenance dict: the query, how many NCBI reported, and
     how many were written.
@@ -154,6 +185,12 @@ def fetch_protein_records(query: str, email: str, out_path, *,
             "families and between submitters."
         )
 
+    if taxon and max_records and total > max_records:
+        log.info("%s records match, over the limit of %s: sampling by genus",
+                 f"{total:,}", f"{max_records:,}")
+        return fetch_stratified(query, taxon, email, out_path, rettype=rettype,
+                                per_genus=per_genus, max_records=max_records,
+                                api_key=api_key, sleep=sleep)
     check_record_budget(total, max_records, query)
     wanted = min(total, max_sequences) if max_sequences else total
     if wanted < total:
@@ -255,3 +292,128 @@ def sample_protein_records(query: str, email: str, *, rettype: str = "gp",
             chunks.append(handle.read())
         time.sleep(sleep)
     return "".join(chunks), total
+
+
+# ---------------------------------------------------------------------------
+# A query too large to fetch: sample it by genus
+# ---------------------------------------------------------------------------
+
+
+
+def sample_offsets(total: int, quota: int, block: int = SAMPLE_BLOCK) -> List["tuple[int, int]"]:
+    """(start, count) blocks that take ``quota`` of ``total`` records, spread out.
+
+    NCBI lists newest first, so "the first N" is N recent submissions, usually
+    one outbreak. Blocks at evenly spaced offsets sample the whole list.
+    Everything is taken when ``total <= quota``.
+    """
+    if total <= 0 or quota <= 0:
+        return []
+    if total <= quota:
+        return [(start, min(block, total - start)) for start in range(0, total, block)]
+    blocks = max(1, -(-quota // block))
+    size = -(-quota // blocks)
+    starts = [(total - size) * i // max(1, blocks - 1) if blocks > 1 else 0
+              for i in range(blocks)]
+    out, taken = [], 0
+    for start in starts:
+        count = min(size, quota - taken)
+        if count <= 0:
+            break
+        out.append((start, count))
+        taken += count
+    return out
+
+
+def stratum_query(base: str, genus: Optional[str], others: List[str]) -> str:
+    """The base query restricted to one genus, or to everything outside ``others``."""
+    if genus:
+        return f'({base}) AND "{genus}"[Organism]'
+    excluded = " OR ".join(f'"{g}"[Organism]' for g in others)
+    return f"({base}) NOT ({excluded})"
+
+
+def taxon_genera(taxon: str, email: str, api_key: Optional[str] = None) -> List[str]:
+    """Genera under ``taxon``, from NCBI Taxonomy."""
+    from Bio import Entrez
+
+    Entrez.email = email
+    if api_key:
+        Entrez.api_key = api_key
+    with Entrez.esearch(db="taxonomy", term=f'"{taxon}"[Subtree] AND genus[Rank]',
+                        retmax=1000) as handle:
+        ids = Entrez.read(handle)["IdList"]
+    if not ids:
+        return []
+    names: List[str] = []
+    for start in range(0, len(ids), 200):
+        with Entrez.esummary(db="taxonomy", id=",".join(ids[start:start + 200])) as handle:
+            names.extend(str(r["ScientificName"]) for r in Entrez.read(handle))
+        time.sleep(0.4)
+    return sorted(set(names))
+
+
+def fetch_stratified(query: str, taxon: str, email: str, out_path, *,
+                     rettype: str = "fasta", per_genus: int = DEFAULT_PER_GENUS,
+                     max_records: Optional[int] = None,
+                     api_key: Optional[str] = None,
+                     sleep: float = 0.4) -> Dict[str, object]:
+    """Fetch a query that is too big by sampling each genus of ``taxon``.
+
+    One genus can hold nearly the whole family (influenza A is 88% of influenza
+    PB1), so a plain cap would give a database of one genus. Each genus gets the
+    same quota, a small genus is taken whole, and what is not in any listed
+    genus (unclassified records) is a stratum of its own. The per-genus counts
+    are returned so the provenance file shows what the sample was drawn from.
+    """
+    from Bio import Entrez
+
+    Entrez.email = email
+    if api_key:
+        Entrez.api_key = api_key
+    genera = taxon_genera(taxon, email, api_key)
+    if not genera:
+        raise ValidationError(
+            f"the query matches more records than the limit and NCBI Taxonomy lists no "
+            f"genus under {taxon!r} to sample from. Restrict the query instead.")
+
+    strata = [(g, stratum_query(query, g, [])) for g in genera]
+    strata.append(("(no listed genus)", stratum_query(query, None, genera)))
+    quota = per_genus
+    if max_records:
+        quota = max(MIN_PER_GENUS, min(per_genus, max_records // len(strata)))
+    log.info("sampling %s by genus: %d strata, up to %d records each", taxon,
+             len(strata), quota)
+
+    out_path = Path(out_path)
+    ensure_dir(out_path.parent)
+    report: List[Dict[str, object]] = []
+    with open(out_path, "w") as out:
+        for label, q in strata:
+            with Entrez.esearch(db="protein", term=q, retmax=0, usehistory="y") as handle:
+                search = Entrez.read(handle)
+            total = int(search["Count"])
+            taken = 0
+            for start, count in sample_offsets(total, quota):
+                for attempt in range(RETRIES):
+                    try:
+                        with Entrez.efetch(db="protein", rettype=rettype, retmode="text",
+                                           retstart=start, retmax=count,
+                                           webenv=search["WebEnv"],
+                                           query_key=search["QueryKey"]) as handle:
+                            out.write(handle.read())
+                        break
+                    except Exception as exc:
+                        if attempt == RETRIES - 1:
+                            raise PipelineError(
+                                f"efetch failed in {label!r} at record {start}: {exc}") from exc
+                        time.sleep(3 * (attempt + 1))
+                taken += count
+                time.sleep(sleep)
+            log.info("  %-28s %9s matched, %5d taken", label, f"{total:,}", taken)
+            report.append({"genus": label, "matched": total, "taken": taken})
+
+    written = count_records(out_path, rettype)
+    return {"query": query, "n_reported": sum(r["matched"] for r in report),
+            "n_written": written, "path": str(out_path),
+            "sampled_by": "genus", "per_genus": quota, "strata": report}

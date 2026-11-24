@@ -35,8 +35,9 @@ if SRC.is_dir() and str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from virus_allostery.config import load_config                      # noqa: E402
-from virus_allostery.errors import PipelineError                    # noqa: E402
-from virus_allostery.ncbi import fetch_protein_records, resolve_email  # noqa: E402
+from virus_allostery.errors import ConfigError, PipelineError       # noqa: E402
+from virus_allostery.ncbi import (build_query, fetch_protein_records,  # noqa: E402
+                                  resolve_email)
 from virus_allostery.reference_build import (AUDIT_FIELDS,          # noqa: E402
                                              ExtractionSettings,
                                              merge_reference, process_genpept)
@@ -69,6 +70,33 @@ class BuildJob:
     derived: bool = False      # produced from other jobs rather than fetched
 
 
+#: records one fetch may hold before it is sampled by genus instead
+DEFAULT_BUDGET = 5000
+
+
+def reference_query(config) -> str:
+    """``taxon.ncbi_query``, or -- when it is ``auto`` or absent -- one built here.
+
+    Built from the taxon, the polymerase names the config already lists under
+    ``hit_selection.require_annotation_any`` and the length range, so a family
+    needs no hand-written Entrez query. The name is matched in the protein-name
+    field or the title (see ``ncbi.name_clause``).
+    """
+    given = config.get("taxon.ncbi_query", None)
+    if given and str(given).strip().lower() != "auto":
+        return str(given)
+    taxon = config.require("taxon.name")
+    names = list(config.get("hit_selection.require_annotation_any", None) or [])
+    if not names:
+        raise ConfigError(
+            "taxon.ncbi_query is 'auto' but hit_selection.require_annotation_any "
+            "lists no polymerase names to search for. Name them there, or write "
+            "taxon.ncbi_query yourself.")
+    length_range = (config.get("taxon.length_range", None)
+                    or config.get("hit_selection.length_range", None))
+    return build_query(taxon, names, length_range)
+
+
 def plan_jobs(config, paths) -> List[BuildJob]:
     """What to fetch and build, decided from the config alone (no network).
 
@@ -87,7 +115,7 @@ def plan_jobs(config, paths) -> List[BuildJob]:
     A monomeric family needs no search database at all: steps 003-005 feed only
     partner retrieval and are skipped without partners.
     """
-    ref_query = config.require("taxon.ncbi_query")
+    ref_query = reference_query(config)
     ref_fasta = paths.resolve(config.require("taxon.reference_fasta"))
     settings = ExtractionSettings.from_config(config)
 
@@ -228,21 +256,27 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     records = []
     for job in (j for j in jobs if not j.derived):
+        info: dict = {}
         if job.fasta.exists() and not args.force:
             from virus_allostery.ncbi import count_records
             n = count_records(job.fasta, job.rettype)
             log.info("%s already exists (%d records); use --force to re-download",
                      job.fasta, n)
         else:
-            budget = args.max_records or job.max_records
+            budget = args.max_records or job.max_records or DEFAULT_BUDGET
             info = fetch_protein_records(
                 job.query, args.email, job.fasta, rettype=job.rettype,
-                api_key=args.api_key, max_records=budget)
+                api_key=args.api_key, max_records=budget,
+                taxon=str(config.require("taxon.name")))
             n = int(info["n_written"])
             log.info("wrote %d records to %s", n, job.fasta)
-        records.append({"role": job.role, "ncbi_query": job.query,
-                        "n_records": n, "file": str(job.fasta),
-                        "sha256": sha256_file(job.fasta)})
+        entry = {"role": job.role, "ncbi_query": job.query,
+                 "n_records": n, "file": str(job.fasta),
+                 "sha256": sha256_file(job.fasta)}
+        if info.get("sampled_by"):
+            entry.update(sampled_by=info["sampled_by"], per_genus=info["per_genus"],
+                         strata=info["strata"])
+        records.append(entry)
 
     extraction = None
     if settings is not None:

@@ -291,7 +291,7 @@ Orthomyxoviridae:
   rdrp_name: PB1
   anchor_motif: SDD
   provenance: "SDD in 99% of 336 palmprints (CDD and SDN <1% each)"
-  length_range: [730, 780]
+  length_range: [650, 800]   # measured: Thogoto/Isa/Sardinovirus PB1 are 650-730, A/B 750-780
   layout: segmented
   polyprotein_cleaved: true
   require_annotation_any: ["PB1", "polymerase basic 1", "RNA-dependent RNA polymerase"]

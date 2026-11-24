@@ -29,10 +29,9 @@ taxon:
     # taxonomy_check: warn
 
   ncbi_query: >-
-    Orthomyxoviridae[Organism] AND (PB1[Protein Name] OR
-    RNA-dependent RNA polymerase[Protein Name]) AND 730:780[Sequence Length]
+    "Orthomyxoviridae"[Organism] AND ("PB1"[Protein Name] OR "PB1"[Title] OR "RNA-dependent RNA polymerase"[Protein Name] OR "RNA-dependent RNA polymerase"[Title]) AND 650:800[Sequence Length]
   reference_fasta: data/ncbi/orthomyxoviridae_rdrp.faa
-  length_range: [730, 780]        # UNVERIFIED
+  length_range: [650, 800]        # measured: Thogoto/Isa/Sardinovirus PB1 650-730, influenza A/B 750-780
 
 reference:
   # ---- fill these in -------------------------------------------------------
@@ -88,7 +87,7 @@ hit_selection:
   min_identity_pct: 30
   min_query_coverage_pct: 70
   max_evalue: 1.0e-20
-  length_range: [730, 780]        # UNVERIFIED
+  length_range: [650, 800]        # measured: Thogoto/Isa/Sardinovirus PB1 650-730, influenza A/B 750-780
   require_annotation_any: ['PB1', 'polymerase basic 1', 'RNA-dependent RNA polymerase']
   exclude_annotation_any: ["partial", "hypothetical", "putative"]
   annotation_fallback: true
