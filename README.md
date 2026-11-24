@@ -3,7 +3,6 @@
 <p align="center">
   <b>Conserved, druggable, allosterically coupled pockets on the palm domain of
   viral RNA-dependent RNA polymerases.</b><br>
-  <sub>One command, one viral family name — and the folding runs on your GPUs.</sub>
 </p>
 
 <p align="center">
