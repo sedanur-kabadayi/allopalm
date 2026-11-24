@@ -1,0 +1,167 @@
+"""Splitting the ColabFold work across GPUs: one shard per worker."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from . import _path  # noqa: F401
+
+from virus_allostery import s007_complex_fasta as s007
+from virus_allostery.util import FastaRecord, balanced_shards, read_fasta
+
+
+def records(*lengths):
+    return [FastaRecord(id=f"r{i}", seq="A" * n) for i, n in enumerate(lengths)]
+
+
+class FakeConfig:
+    def __init__(self, **values):
+        self.values = {k.replace("__", "."): v for k, v in values.items()}
+
+    def get(self, key, default=None):
+        return self.values.get(key, default)
+
+
+class TestBalancedShards(unittest.TestCase):
+    def test_every_record_lands_in_exactly_one_shard(self):
+        recs = records(*range(100, 140))
+        shards = balanced_shards(recs, 4)
+        flat = [r.id for s in shards for r in s]
+        self.assertEqual(sorted(flat), sorted(r.id for r in recs))
+        self.assertEqual(len(flat), len(set(flat)))
+
+    def test_shard_i_always_exists_even_with_too_few_records(self):
+        shards = balanced_shards(records(10, 20), 5)
+        self.assertEqual(len(shards), 5)
+        self.assertEqual(sum(len(s) for s in shards), 2)
+
+    def test_long_sequences_are_spread_not_piled_onto_one_worker(self):
+        """A worker must not get every 2,000 aa complex while another gets none."""
+        shards = balanced_shards(records(2000, 2000, 2000, 2000, 300, 300, 300, 300), 4)
+        for shard in shards:
+            self.assertEqual(sum(1 for r in shard if len(r.seq) == 2000), 1)
+
+    def test_cost_is_balanced_within_the_longest_single_job(self):
+        recs = records(*(400 + 37 * i for i in range(50)))
+        cost = [sum(len(r.seq) ** 2 for r in s) for s in balanced_shards(recs, 6)]
+        worst = max(len(r.seq) ** 2 for r in recs)
+        self.assertLess(max(cost) - min(cost), worst)
+
+    def test_one_shard_is_everything(self):
+        recs = records(10, 20, 30)
+        self.assertEqual(len(balanced_shards(recs, 1)[0]), 3)
+
+    def test_zero_shards_is_an_error(self):
+        with self.assertRaises(ValueError):
+            balanced_shards(records(10), 0)
+
+
+class TestWorkerCount(unittest.TestCase):
+    def count(self, **kw):
+        return s007.worker_count(FakeConfig(**kw))
+
+    def test_one_worker_by_default(self):
+        self.assertEqual(self.count(), 1)
+
+    def test_one_per_listed_gpu(self):
+        self.assertEqual(self.count(external__colabfold__gpus=[2, 3, 4]), 3)
+
+    def test_an_explicit_count_is_capped_by_the_gpus_allowed(self):
+        self.assertEqual(self.count(external__colabfold__gpus=[2, 3],
+                                    external__colabfold__workers=9), 2)
+
+    def test_a_count_without_a_gpu_list_is_taken_as_given(self):
+        self.assertEqual(self.count(external__colabfold__workers=3), 3)
+
+
+class TestWriteShards(unittest.TestCase):
+    def test_both_model_sets_are_sharded_separately_and_named_by_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            s007.write_shards(out, {"complex": records(*[2000] * 6),
+                                    "palmcore": records(*[380] * 30)}, 3)
+            names = sorted(p.name for p in (out / s007.SHARD_DIR).glob("*.fasta"))
+        self.assertEqual(names, ["complex.00.fasta", "complex.01.fasta", "complex.02.fasta",
+                                 "palmcore.00.fasta", "palmcore.01.fasta",
+                                 "palmcore.02.fasta"])
+
+    def test_each_worker_gets_a_share_of_both_sets(self):
+        """Balanced per set, so no worker folds only complexes and another only palmcores."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            s007.write_shards(out, {"complex": records(*[2000] * 6),
+                                    "palmcore": records(*[380] * 30)}, 3)
+            for index in range(3):
+                for name, expected in (("complex", 2), ("palmcore", 10)):
+                    shard = out / s007.SHARD_DIR / f"{name}.{index:02d}.fasta"
+                    self.assertEqual(len(read_fasta(shard)), expected, shard.name)
+
+    def test_nothing_is_lost(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            recs = records(*range(300, 340))
+            s007.write_shards(out, {"complex": recs}, 7)
+            back = [r.id for p in (out / s007.SHARD_DIR).glob("complex.*.fasta")
+                    for r in read_fasta(p)]
+        self.assertEqual(sorted(back), sorted(r.id for r in recs))
+
+
+class TestLocalParallelRunner(unittest.TestCase):
+    """Local `run` mode on a multi-GPU box: one process per GPU, pinned."""
+
+    def jobs_for(self, **kw):
+        seen = {}
+
+        def fake(jobs, extra):
+            seen["jobs"] = jobs
+            seen["extra"] = extra
+        config = FakeConfig(**kw)
+        with tempfile.TemporaryDirectory() as tmp:
+            inp, out = Path(tmp) / "in", Path(tmp) / "out"
+            (inp / s007.SHARD_DIR).mkdir(parents=True)
+            for name in ("complex", "palmcore"):
+                for i in range(2):
+                    (inp / s007.SHARD_DIR / f"{name}.{i:02d}.fasta").write_text(">a\nMKV\n")
+            with mock.patch.object(s007, "require_tool"), \
+                 mock.patch.object(s007, "_run_colabfold_jobs", fake):
+                s007._colabfold_runner(config, None)(inp, out)
+        return seen
+
+    def test_each_shard_is_pinned_to_its_own_gpu(self):
+        seen = self.jobs_for(external__colabfold__gpus=[4, 5])
+        pins = {job[0].name: job[2] for job in seen["jobs"]}
+        self.assertEqual(pins, {"complex.00.fasta": 4, "complex.01.fasta": 5,
+                                "palmcore.00.fasta": 4, "palmcore.01.fasta": 5})
+
+    def test_results_go_to_one_directory_per_set_and_shard(self):
+        seen = self.jobs_for(external__colabfold__gpus=[4, 5])
+        out = {job[0].name: job[1].parts[-2:] for job in seen["jobs"]}
+        self.assertEqual(out["complex.01.fasta"], ("complex", "01"))
+        self.assertEqual(out["palmcore.00.fasta"], ("palmcore", "00"))
+
+    def test_colabfold_arguments_are_passed_through(self):
+        seen = self.jobs_for(external__colabfold__gpus=[0, 1],
+                             external__colabfold__args=["--num-models", "1"])
+        self.assertEqual(seen["extra"], ["--num-models", "1"])
+
+    def test_a_single_worker_still_folds_the_whole_file_sequentially(self):
+        calls = []
+        config = FakeConfig()
+        with tempfile.TemporaryDirectory() as tmp:
+            inp, out = Path(tmp) / "in", Path(tmp) / "out"
+            (inp / s007.SHARD_DIR).mkdir(parents=True)
+            for name in ("complex", "palmcore"):
+                (inp / f"{name}.fasta").write_text(">a\nMKV\n")
+                (inp / s007.SHARD_DIR / f"{name}.00.fasta").write_text(">a\nMKV\n")
+            with mock.patch.object(s007, "require_tool"), \
+                 mock.patch.object(s007, "run_cmd", lambda cmd, **kw: calls.append(cmd)):
+                s007._colabfold_runner(config, None)(inp, out)
+        used = [Path(c[-2]).name for c in calls]
+        self.assertEqual(sorted(used), ["complex.fasta", "palmcore.fasta"])
+
+
+if __name__ == "__main__":
+    unittest.main()

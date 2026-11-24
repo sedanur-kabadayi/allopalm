@@ -11,7 +11,7 @@ their own progress. Nothing here is downloaded without being listed first, with
 its size, and ``dry_run`` lists and stops.
 
 A few things cannot be fetched and are reported as such: a missing tool with an
-install command, and the FrustraAI CSV, which is produced outside this pipeline.
+install command, and the FrustrAI-Seq CSV, which is produced outside this pipeline.
 """
 
 from __future__ import annotations
@@ -292,7 +292,7 @@ def build_tasks(config, paths, *, email=None,
     csv = config.get("frustration.csv", None)
     if csv:
         tasks.append(Task(
-            "frustration_csv", "FrustraAI per-residue CSV for the palmcores",
+            "frustration_csv", "FrustrAI-Seq per-residue CSV for the palmcores",
             done=lambda: paths.resolve(csv).exists(), optional=True,
             manual="produced outside this pipeline; without it step 13 is skipped "
                    "and the step 12 ranking is the result"))

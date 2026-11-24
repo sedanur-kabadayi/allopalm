@@ -1,4 +1,4 @@
-name: virus-allostery
+name: allopalm
 channels:
   - conda-forge
   - bioconda

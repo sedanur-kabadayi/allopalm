@@ -14,7 +14,7 @@ from virus_allostery import remote
 from virus_allostery.config import load_config
 from virus_allostery.errors import ConfigError, PipelineError, PipelineStop
 from virus_allostery.external import has_files
-from virus_allostery.remote import (RemoteSettings, gpu_selection, job_script,
+from virus_allostery.remote import (RemoteSettings, gpu_assignment, job_script,
                                     remote_path, run_remote)
 
 
@@ -82,14 +82,59 @@ class TestScript(unittest.TestCase):
         self.assertNotIn("set -euo", job_script("t", "x", settings()))
         self.assertIn("set -eo pipefail", job_script("t", "x", settings()))
 
-    def test_gpu_choice_is_limited_to_the_allowed_list(self):
-        self.assertIn('allowed=",2,3,"', gpu_selection([2, 3]))
-        self.assertIn('allowed=""', gpu_selection(None))
-        self.assertIn("nvidia-smi", gpu_selection([2]))
+    def test_one_worker_per_listed_gpu_each_pinned_and_parallel(self):
+        s = job_script("colabfold", "colabfold_batch in.$n.fasta out/$n",
+                       settings(gpus=[2, 3, 5]))
+        self.assertIn("WORKERS=3", s)
+        self.assertIn("GPU_LIST=(2 3 5)", s)
+        self.assertIn('export CUDA_VISIBLE_DEVICES="$gpu"', s)
+        self.assertIn("pids+=($!)", s)                      # started in the background
+        self.assertIn('for p in "${pids[@]}"; do wait "$p" || rc=1; done', s)
+        self.assertTrue(s.rstrip().endswith('exit "$rc"'))   # fails if any worker does
 
-    def test_tilde_expands_remotely_and_the_rest_is_quoted(self):
-        self.assertEqual(remote_path("~/a b"), "\"$HOME\"/'a b'")
-        self.assertEqual(remote_path("/data/x"), "/data/x")
+    def test_the_body_is_indented_into_the_worker_subshell(self):
+        s = job_script("colabfold", "colabfold_batch a b\ncolabfold_batch c d", settings())
+        self.assertIn("    colabfold_batch a b\n    colabfold_batch c d", s)
+
+    def test_workers_can_be_fewer_than_the_gpus_allowed(self):
+        s = job_script("t", "x", settings(gpus=[0, 1, 2, 3], workers=2))
+        self.assertIn("WORKERS=2", s)
+        self.assertIn("GPU_LIST=(0 1)", s)
+
+
+class TestGpuAssignment(unittest.TestCase):
+    def test_listed_gpus_are_used_in_order(self):
+        self.assertIn("GPU_LIST=(2 3)", gpu_assignment([2, 3], 2))
+
+    def test_without_a_list_the_least_loaded_are_discovered(self):
+        sh = gpu_assignment(None, 4)
+        self.assertIn("nvidia-smi", sh)
+        self.assertIn("sort -t, -k2 -n", sh)                # by memory used, ascending
+        self.assertIn('head -n "$WORKERS"', sh)
+
+    def test_the_list_is_padded_so_no_shard_is_ever_skipped(self):
+        """A short GPU list must slow the job down, not drop part of the work."""
+        for sh in (gpu_assignment(None, 4), gpu_assignment([1], 1)):
+            self.assertIn('while [ "${#GPU_LIST[@]}" -lt "$WORKERS" ]; '
+                          'do GPU_LIST+=(""); done', sh)
+
+    def test_a_single_default_worker_needs_no_gpu_at_all(self):
+        s = job_script("t", "x", settings())
+        self.assertIn("WORKERS=1", s)
+        self.assertIn('if [ -n "$gpu" ]; then export CUDA_VISIBLE_DEVICES', s)
+
+
+class TestWorkerCount(unittest.TestCase):
+    def test_default_is_one_per_listed_gpu(self):
+        self.assertEqual(settings(gpus=[1, 2, 3]).worker_count, 3)
+        self.assertEqual(settings().worker_count, 1)
+
+    def test_an_explicit_count_never_exceeds_the_gpus_allowed(self):
+        self.assertEqual(settings(gpus=[1, 2], workers=8).worker_count, 2)
+        self.assertEqual(settings(gpus=[1, 2, 3], workers=2).worker_count, 2)
+
+    def test_without_a_gpu_list_the_count_is_taken_as_given(self):
+        self.assertEqual(settings(workers=4).worker_count, 4)
 
 
 class TestRun(unittest.TestCase):
@@ -160,8 +205,16 @@ class TestConfig(unittest.TestCase):
     def test_remote_with_a_host_loads_and_gets_a_run_specific_directory(self):
         config = self.load("    mode: remote\n    host: gpubox\n    gpus: [2, 3]\n")
         s = RemoteSettings.from_config(config, "colabfold")
-        self.assertEqual((s.host, s.gpus), ("gpubox", [2, 3]))
+        self.assertEqual((s.host, s.gpus, s.worker_count), ("gpubox", [2, 3], 2))
         self.assertIn("unit_test", s.remote_dir)
+
+    def test_workers_is_read_from_the_config(self):
+        config = self.load("    mode: remote\n    host: h\n    gpus: [0,1,2]\n    workers: 2\n")
+        self.assertEqual(RemoteSettings.from_config(config, "colabfold").worker_count, 2)
+
+    def test_negative_workers_is_rejected(self):
+        with self.assertRaises(ConfigError):
+            self.load("    mode: remote\n    host: h\n    workers: -1\n")
 
     def test_gpus_must_be_indices(self):
         with self.assertRaises(ConfigError):

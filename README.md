@@ -1,42 +1,98 @@
-# Virus-Allostery
+<h1 align="center">allopalm</h1>
 
-Finds conserved, druggable, allosterically-coupled pockets on viral
-RNA-dependent RNA polymerases, and annotates the final candidates with which of
-their conserved residues are also energetically frustrated.
+<p align="center">
+  <b>Conserved, druggable, allosterically coupled pockets on the palm domain of
+  viral RNA-dependent RNA polymerases.</b><br>
+  <sub>One command, one viral family name — and the folding runs on your GPUs.</sub>
+</p>
 
-Everything family-specific lives in a YAML config, and for a viral family the
-config writes itself. The only input is the family name:
+<p align="center">
+  <a href="LICENSE"><img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
+  <img alt="python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-blue.svg">
+  <a href="https://github.com/sedanur-kabadayi/allopalm/actions/workflows/tests.yml"><img alt="tests" src="https://github.com/sedanur-kabadayi/allopalm/actions/workflows/tests.yml/badge.svg"></a>
+</p>
+
+---
+
+## What it does
+
+Every RNA virus that copies its own genome carries an RNA-dependent RNA
+polymerase (RdRp). The most conserved part of it is the **palm** subdomain: the
+~150 aa *palmprint* barcode that [PalmDB][palmdb] uses to classify riboviruses,
+and the ~380 aa **palmcore** around it, which carries catalytic motifs A, B
+and C. It is the part of the enzyme a pan-viral inhibitor would have to bind.
+
+`allopalm` searches that palm domain for pockets worth a drug programme, and
+makes each candidate earn its place four times over:
+
+| the pocket must be… | how the pipeline tests it |
+|---|---|
+| **on the palm domain itself** | found on the palmcore folded *alone* **and** in the full-length polymerase — not an artefact of either context (step 010) |
+| **druggable** | two independent detectors agree on it: [fpocket][fpocket] (geometric) and [P2Rank][p2rank] (machine-learned) |
+| **shared across the family** | it lines a pocket in a given share of the family's models, not in one lucky structure (steps 011–012) |
+| **conserved** | its residues are conserved in the family's own alignment, in the reference polymerase's numbering |
+
+What comes out is a ranked table of residue regions, each with how often it
+lines a pocket, how conserved it is, and — when a [FrustrAI-Seq][frustrai]
+profile is supplied — how energetically frustrated it is, a signature associated
+with functional and allosteric sites rather than merely structural ones.
+
+Nothing in `src/` branches on a family name. Everything family-specific is one
+YAML file, and for the 23 families in the preset table that file writes itself.
+
+---
+
+## Quickstart
 
 ```bash
-git clone https://github.com/<you>/Virus-Allostery && cd Virus-Allostery
-conda env create -f environment.yml && conda activate virus-allostery
+git clone https://github.com/sedanur-kabadayi/allopalm && cd allopalm
+conda env create -f environment.yml && conda activate allopalm
 
-virus-allostery --family Caliciviridae --gpu-host my-gpu-box
+allopalm --family Caliciviridae --gpu-host my-gpu-box --gpus 2,3,4,5
 ```
 
-That one command
+That one command:
 
-1. writes `config/caliciviridae.yaml` from the family presets;
-2. fetches what the run needs, listing each item first with its size: the
-   Serratus alignment, the PalmDB palmcores for the family, the NCBI polymerase
-   set (sampled by genus when the family is large), the search database, and
+1. **writes the config** — `config/caliciviridae.yaml`, from the family presets;
+2. **fetches what the run needs**, listing every item and its size first: the
+   Serratus alignment, the family's PalmDB palmcores, the NCBI polymerase set
+   (sampled genus by genus when the family is large), the MMseqs2 database, and
    P2Rank;
-3. picks the reference structure itself: the best-resolved PDB chain of the
-   family that carries the catalytic motif once, with the numbering frame read
-   from it;
-4. runs the 13 steps, sending the ColabFold jobs to `my-gpu-box` over SSH and
-   copying the results back, with no manual copy.
+3. **picks the reference structure itself** — the best-resolved PDB chain of the
+   family that carries the catalytic motif exactly once, and reads the residue
+   numbering off it;
+4. **runs all 13 steps**, sending the ColabFold folding to `my-gpu-box` over SSH
+   — four GPUs, four workers, in parallel — and copying the models back. No
+   manual `scp` anywhere.
 
-Every choice it makes is written to `results/<run>/`, and any of them can be
-pinned in the config. Re-running does nothing that is already done.
+Every choice it makes is written to `results/<run>/` and every one can be pinned
+in the config. Re-running does nothing that is already done.
 
-What it cannot do for you: the **FrustraAI CSV** is produced outside this
-pipeline, so step 13 is skipped (with a message) until you add it; and a family
-with **no polymerase structure in the PDB** (*Astroviridae* today) stops with a
-clear message, because there is no numbering frame to read.
+### Folding on GPUs
 
-Without `--gpu-host`, the run stops at step 7 with the ColabFold inputs and a
-job script, and `--resume` continues once you have the results.
+Structure prediction is the only expensive part, and it is the part that wants a
+GPU. `allopalm` never asks you to copy files by hand:
+
+```bash
+# fold on a remote GPU machine, one worker per GPU, in parallel
+allopalm --family Orthomyxoviridae --gpu-host my-gpu-box --gpus 2,3,4,5
+
+# already sitting on the GPU box? drop --gpu-host and it folds locally
+allopalm --family Orthomyxoviridae --gpus 0,1,2,3
+
+# four GPUs available, only want two busy
+allopalm --family Orthomyxoviridae --gpu-host my-gpu-box --gpus 0,1,2,3 --workers 2
+```
+
+The input FASTA is split into one shard per worker, balanced by predicted
+folding cost rather than by record count, and each worker is pinned to its own
+GPU with `CUDA_VISIBLE_DEVICES`. A remote job is started detached, so closing
+your laptop does not kill it; `--resume` reattaches to the running job instead
+of starting a second one. See
+[External tools that run elsewhere](#external-tools-that-run-elsewhere).
+
+Without any GPU flag the run stops cleanly at step 007 with the inputs and a job
+script, and `--resume` carries on once the models exist.
 
 ---
 
@@ -45,6 +101,8 @@ job script, and `--resume` continues once you have the results.
 - [Install](#install)
 - [Usage](#usage)
 - [The steps](#the-steps)
+- [What you get](#what-you-get)
+- [Status and limitations](#status-and-limitations)
 - [Resuming, and the manifest](#resuming-and-the-manifest)
 - [External tools that run elsewhere](#external-tools-that-run-elsewhere)
 - [Preparing inputs](#preparing-inputs)
@@ -52,6 +110,9 @@ job script, and `--resume` continues once you have the results.
 - [Adding a new viral family](#adding-a-new-viral-family)
 - [Tests](#tests)
 - [What changed from the original twelve steps](#what-changed-from-the-original-twelve-steps)
+- [References](#references)
+- [Citing](#citing)
+- [License](#license)
 
 ---
 
@@ -81,31 +142,44 @@ must be on the PATH there (or give `external.colabfold.setup`).
 ## Usage
 
 ```bash
-# the whole thing, from a family name
-virus-allostery --family Flaviviridae --gpu-host my-gpu-box --gpus 2,3
+# the whole thing, from a family name, folding on four remote GPUs
+allopalm --family Flaviviridae --gpu-host my-gpu-box --gpus 2,3,4,5
+
+# fold locally on this machine's GPUs instead
+allopalm --family Flaviviridae --gpus 0,1
 
 # fetch what is missing and stop (add --dry-run to only list it)
-virus-allostery --config config/flaviviridae.yaml --prepare-only
+allopalm --config config/flaviviridae.yaml --prepare-only
 
 # an existing config, fetching what it needs first
-virus-allostery --config config/coronaviridae.yaml --prepare
+allopalm --config config/coronaviridae.yaml --prepare
 
-# pick up where a previous run stopped
-virus-allostery --config config/coronaviridae.yaml --resume
+# pick up where a previous run stopped, including reattaching to a running GPU job
+allopalm --config config/coronaviridae.yaml --resume
 
 # a range of steps; what would run; rerun one step
-virus-allostery --config config/coronaviridae.yaml --from 10 --to 13
-virus-allostery --config config/coronaviridae.yaml --dry-run
-virus-allostery --config config/coronaviridae.yaml --resume --force 11
+allopalm --config config/coronaviridae.yaml --from 10 --to 13
+allopalm --config config/coronaviridae.yaml --dry-run
+allopalm --config config/coronaviridae.yaml --resume --force 11
 
 # the step registry
-virus-allostery --list-steps
+allopalm --list-steps
 ```
 
-`python run_pipeline.py ...` and `python -m virus_allostery ...` are the same
-command. NCBI asks automated clients to identify themselves: pass `--email` or
-set `NCBI_EMAIL`, or be asked in a terminal; the address is used for that run
-only and is never written to a file.
+| flag | what it does |
+|---|---|
+| `--family NAME` | write `config/<name>.yaml` if it is not there, prepare, then run |
+| `--gpu-host HOST` | fold on that SSH host instead of stopping; the host needs only `colabfold_batch`, `ssh` and `rsync` |
+| `--gpus 2,3,4,5` | the GPUs ColabFold may use — one worker on each, side by side |
+| `--workers N` | fold on only `N` of those GPUs at a time |
+| `--prepare` / `--prepare-only` | fetch missing data and tools (`--prepare-only` then stops) |
+| `--email you@example.org` | contact address for NCBI; or set `NCBI_EMAIL`, or be asked in a terminal |
+| `--resume` / `--force N` | skip finished steps / rerun step `N` anyway |
+| `--dry-run` | print what would happen and touch nothing |
+
+`python run_pipeline.py ...`, `python -m virus_allostery ...` and
+`virus-allostery ...` all run the same command. The NCBI address is used for
+that run only and is never written to a file.
 
 Any step also runs on its own:
 
@@ -160,6 +234,65 @@ run without running it.
 
 ---
 
+## What you get
+
+Everything lands in `results/<run_name>/`. The files worth opening, in the order
+you would read them:
+
+| file | what is in it |
+|---|---|
+| `s012_rank_pockets/pocket_region_ranking.csv` | **the result.** One row per candidate pocket region, best first: `rank`, `residue_range`, `n_residues`, `avg_rdrp_pct` and `avg_palm_pct` (how often those residues line a pocket in the full polymerase and in the palmcore), `avg_cons`, `pct_100_cons`, `combined_score`, and the residue numbers and amino acids themselves |
+| `s013_frustration/pocket_region_ranking_frustration.csv` | the same table with frustration merged in — only when a FrustrAI-Seq profile was supplied |
+| `s013_frustration/s013_hits.csv` | alignment columns that are both conserved and highly frustrated |
+| `s011_conserved/consensus_pocket_residues.csv` | the per-residue evidence behind the ranking: pocket frequency and conservation for every residue, in the reference numbering |
+| `s010_consensus/consensus_pockets.csv` | every pocket both detectors agreed on, per model |
+| `reference_structure.json` | which PDB chain was chosen as the reference, and which were passed over, with the reason for each |
+| `s002_rdrp/reference_resolved.json` | which polymerase and palmcore became the reference, how similar each is to the structure, and the runners-up |
+| `manifest.json` | every step: inputs, outputs, parameters, tool versions, counts, and the hashes `--resume` compares |
+
+Residue numbers are in the reference polymerase's own numbering, derived from
+the PDB structure's author numbering and cross-checked against the sequence, so
+they can be read straight onto a structure.
+
+---
+
+## Status and limitations
+
+Research code, published so the method can be read and re-run. Being straight
+about what has and has not been exercised on real data:
+
+**Exercised on real data.** The full 13 steps on *Coronaviridae*, which is the
+pipeline this was refactored from and which has a regression test. Steps 001–002
+on *Caliciviridae* (199 palmcores → 46 polymerases) and *Orthomyxoviridae*
+(279 palmcores → 99 polymerases, PB1 + PA + PB2). Step 007 and the remote GPU
+path on *Caliciviridae*. 517 unit tests.
+
+**Not yet exercised on a new family.** Steps 008–013 have only run end to end on
+*Coronaviridae*. Expect to meet real problems on the first new family you push
+all the way through.
+
+**Preset numbers are not gospel.** `anchor_motif`, `serratus_clade` and
+`n_sotus` were measured. Every length range and annotation keyword came from the
+literature and is marked `UNVERIFIED` in the generated config. For influenza,
+*all three* of the PB1, PA and PB2 ranges turned out too narrow and would have
+silently dropped whole genera. Count records at NCBI per range before a long
+run.
+
+**What "allosterically coupled" does and does not mean here.** The pipeline
+localises pockets on the palm domain, requires them to survive in both the
+isolated palmcore and the full-length context, and annotates them with sequence
+conservation and energetic frustration. It does not itself simulate or measure
+dynamic coupling to the active site; frustration is used as a published
+*correlate* of functional and allosteric sites, not as proof of coupling.
+
+**Hard stops you may hit.** A family with no polymerase structure in the PDB
+(*Astroviridae*, today) stops with a clear message, because there is no
+numbering frame to read. The FrustrAI-Seq CSV is produced outside this pipeline,
+so step 013 is skipped — with a message — until you supply one, and the step 012
+ranking is then the final answer.
+
+---
+
 ## Resuming, and the manifest
 
 Each step appends to `results/<run_name>/manifest.json`, recording its inputs
@@ -199,27 +332,49 @@ external:
 
 ### Running ColabFold on a GPU host
 
-`remote` copies the inputs to the host, starts `colabfold_batch` there detached
-(`setsid nohup`), polls it, and copies the results back. Closing the laptop or
-pressing Ctrl-C does not stop the job; `--resume` finds it and carries on instead
-of starting a second one, and `colabfold_batch` itself skips predictions already
-done, so a crash on the far side also resumes.
+Folding is the expensive step, and `remote` mode keeps it where the GPUs are.
+It copies the inputs to the host, starts the job **detached** (`setsid nohup`),
+polls it, and copies the models back. Closing the laptop or pressing Ctrl-C does
+not kill it: `--resume` reattaches to the running job instead of starting a
+second one, and `colabfold_batch` skips predictions it has already made, so a
+crash on the far side resumes too.
 
 ```yaml
 external:
   colabfold:
     mode: remote
     host: my-gpu-box                    # as in ~/.ssh/config; must not ask for a password
+    gpus: [2, 3, 4, 5]                  # one worker per GPU, folding side by side
+    workers: 4                          # optional: use only this many of them
     remote_dir: ~/virus_allostery/run1  # default: ~/virus_allostery/<run_name>
-    gpus: [2, 3, 4, 5]                  # the least-loaded of these is used; default: any
     setup: ["source ~/miniforge3/etc/profile.d/conda.sh", "conda activate colabfold"]
     poll_seconds: 60
     timeout_hours: 72
 ```
 
-Only `ssh`, `rsync` and `colabfold_batch` are needed; the host does not need a copy
-of this pipeline. Status and the log are kept in `remote_dir` (`.colabfold.status`,
-`colabfold.log`).
+`--gpu-host`, `--gpus` and `--workers` set these from the command line.
+
+**How the work is split.** Step 007 writes one FASTA per worker into
+`colabfold_input/shards/`, named `complex.00.fasta`, `palmcore.00.fasta` and so
+on. The split is balanced by predicted folding cost (length squared), not record
+count, so one worker does not get every 2,200 aa complex while another gets a
+pile of 380 aa palmcores; and the two model sets are balanced separately, so
+each worker gets a fair share of both. The job script then runs one worker per
+GPU, each pinned with `CUDA_VISIBLE_DEVICES`, all at once, and fails if any
+worker fails.
+
+With no `gpus` list the least-loaded GPUs are read from `nvidia-smi` at run
+time. If fewer GPUs turn up than there are workers, the list is padded rather
+than truncated: a missing GPU slows the job down, it never silently leaves part
+of the family unfolded.
+
+**On the host you need** `ssh`, `rsync` and `colabfold_batch` — not a copy of
+this pipeline. Progress, state and per-worker logs stay in `remote_dir`
+(`.colabfold.status`, `colabfold.log`, `logs/worker.NN.log`).
+
+**Folding locally on a multi-GPU box.** Drop `--gpu-host` and keep `--gpus`:
+`mode: run` shards the same way and runs one `colabfold_batch` per GPU in
+parallel on this machine.
 
 ### Manual cycle (`submit` mode)
 
@@ -305,7 +460,7 @@ no terminal (cron, CI) and no address, the script stops rather than guessing.
 **Partner queries** (step 006) — a FASTA of known sequences for each partner,
 one file per `complex.partners[].query_fasta`.
 
-**Frustration** (step 013) — a FrustraAI per-residue CSV with columns
+**Frustration** (step 013) — a FrustrAI-Seq per-residue CSV with columns
 `id,residue,frustration_index,frustration_class,surprisal`, where the ids match
 the palmcore sequence ids.
 
@@ -801,7 +956,7 @@ each one activates as soon as its inputs exist.
 | 1 | step 012 reproduces the seven ranked regions | `consensus_pocket_residues.csv`, `expected_regions.csv` |
 | 1b | the numbering frame on the real reference sequence | the step 002 mapping table |
 | 2 | steps 010→012 end to end | the pocket CSVs, residue mapping, both MSAs |
-| 3 | step 013 and the universal columns | the FrustraAI CSV |
+| 3 | step 013 and the universal columns | the FrustrAI-Seq CSV |
 
 Tiers 1 and 1b are active. Build the fixture with:
 
@@ -923,6 +1078,94 @@ If a polyprotein is ever supplied where an nsp12 is expected, the frame will be
 wrong by the nsp12 start offset — in ORF1ab numbering the same motif sits near
 4852 rather than 759. The sanity check catches exactly that, which is why it is
 mandatory, and a test feeds it the wrong anchor to prove it does.
+
+---
+
+## References
+
+`allopalm` is a pipeline around other people's tools and data. If you publish
+results from it, cite the ones you actually used.
+
+**Structure prediction**
+
+- Mirdita M, Schütze K, Moriwaki Y, Heo L, Ovchinnikov S, Steinegger M.
+  ColabFold: making protein folding accessible to all. *Nature Methods* 19,
+  679–682 (2022). [doi:10.1038/s41592-022-01488-1][colabfold] ·
+  [github.com/sokrypton/ColabFold](https://github.com/sokrypton/ColabFold)
+- Jumper J, Evans R, Pritzel A, *et al.* Highly accurate protein structure
+  prediction with AlphaFold. *Nature* 596, 583–589 (2021).
+  [doi:10.1038/s41586-021-03819-2](https://doi.org/10.1038/s41586-021-03819-2)
+
+**Pocket detection**
+
+- Le Guilloux V, Schmidtke P, Tuffery P. Fpocket: an open source platform for
+  ligand pocket detection. *BMC Bioinformatics* 10, 168 (2009).
+  [doi:10.1186/1471-2105-10-168][fpocket] ·
+  [github.com/Discngine/fpocket](https://github.com/Discngine/fpocket)
+- Krivák R, Hoksza D. P2Rank: machine learning based tool for rapid and accurate
+  prediction of ligand binding sites from protein structure. *Journal of
+  Cheminformatics* 10, 39 (2018). [doi:10.1186/s13321-018-0285-8][p2rank] ·
+  [github.com/rdk/p2rank](https://github.com/rdk/p2rank)
+
+**Polymerase barcodes and the family's sequences**
+
+- Babaian A, Edgar R. Ribovirus classification by a polymerase barcode sequence.
+  *PeerJ* 10, e14055 (2022). [doi:10.7717/peerj.14055][palmdb] — PalmDB,
+  palmprints and sOTUs. [github.com/ababaian/palmdb](https://github.com/ababaian/palmdb)
+- Edgar RC, Taylor J, Lin V, *et al.* Petabase-scale sequence alignment catalyses
+  viral discovery. *Nature* 602, 142–147 (2022).
+  [doi:10.1038/s41586-021-04332-2](https://doi.org/10.1038/s41586-021-04332-2) —
+  Serratus, source of the per-clade alignments.
+- Sayers EW, Beck J, Bolton EE, *et al.* Database resources of the National
+  Center for Biotechnology Information. *Nucleic Acids Research* 52, D33–D43
+  (2024). [doi:10.1093/nar/gkad1044](https://doi.org/10.1093/nar/gkad1044) —
+  NCBI Entrez, the polymerase and partner sequences.
+
+**Energetic frustration**
+
+- Leusch J-P, Poley-Gil M, Fernandez-Martin M, Schlensok J, Simonetti FL,
+  Bordin N, Rost B, Parra RG, Heinzinger M. FrustrAI-Seq: scaling local
+  energetic frustration to the protein sequence space. *bioRxiv* (2026).
+  [doi:10.64898/2026.02.03.703498][frustrai] ·
+  [github.com/leuschjanphilipp/FrustrAI-Seq](https://github.com/leuschjanphilipp/FrustrAI-Seq)
+- Parra RG, Schafer NP, Radusky LG, Tsai M-Y, Guzovsky AB, Wolynes PG,
+  Ferreiro DU. Protein Frustratometer 2. *Nucleic Acids Research* 44, W356–W360
+  (2016). [doi:10.1093/nar/gkw304](https://doi.org/10.1093/nar/gkw304) — the
+  frustration framework FrustrAI-Seq scales up.
+
+**Alignment, search and structures**
+
+- Steinegger M, Söding J. MMseqs2 enables sensitive protein sequence searching
+  for the analysis of massive data sets. *Nature Biotechnology* 35, 1026–1028
+  (2017). [doi:10.1038/nbt.3988](https://doi.org/10.1038/nbt.3988)
+- Katoh K, Standley DM. MAFFT multiple sequence alignment software version 7.
+  *Molecular Biology and Evolution* 30, 772–780 (2013).
+  [doi:10.1093/molbev/mst010](https://doi.org/10.1093/molbev/mst010)
+- Burley SK, Bhikadiya C, Bi C, *et al.* RCSB Protein Data Bank. *Nucleic Acids
+  Research* 51, D488–D508 (2023).
+  [doi:10.1093/nar/gkac1077](https://doi.org/10.1093/nar/gkac1077) — the
+  structure search.
+- Armstrong DR, Berrisford JM, Conroy MJ, *et al.* PDBe: improved findability of
+  macromolecular structure data in the PDB. *Nucleic Acids Research* 48,
+  D335–D343 (2020). [doi:10.1093/nar/gkz990](https://doi.org/10.1093/nar/gkz990)
+  — sequences and author numbering.
+- Cock PJA, Antao T, Chang JT, *et al.* Biopython. *Bioinformatics* 25,
+  1422–1423 (2009).
+  [doi:10.1093/bioinformatics/btp163](https://doi.org/10.1093/bioinformatics/btp163)
+
+[colabfold]: https://doi.org/10.1038/s41592-022-01488-1
+[fpocket]: https://doi.org/10.1186/1471-2105-10-168
+[p2rank]: https://doi.org/10.1186/s13321-018-0285-8
+[palmdb]: https://doi.org/10.7717/peerj.14055
+[frustrai]: https://doi.org/10.64898/2026.02.03.703498
+
+---
+
+## Citing
+
+If `allopalm` itself is useful, cite it with the metadata in
+[`CITATION.cff`](CITATION.cff) — GitHub's "Cite this repository" button reads
+that file — and cite the tools above for the parts of the method they provide.
 
 ---
 

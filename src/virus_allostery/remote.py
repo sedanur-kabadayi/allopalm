@@ -39,10 +39,20 @@ class RemoteSettings:
     remote_dir: str
     #: shell lines run before the tool, e.g. activating a conda environment
     setup: List[str] = field(default_factory=list)
-    #: GPUs the job may use; the least-loaded of them is chosen. None: any
+    #: GPUs the job may use, e.g. [2, 3]. None: whichever are least loaded
     gpus: Optional[List[int]] = None
+    #: how many predictions to run side by side, one per GPU. 0: one per listed
+    #: GPU, or 1 when none is listed
+    workers: int = 0
     poll_seconds: float = 60.0
     timeout_hours: float = 72.0
+
+    @property
+    def worker_count(self) -> int:
+        """How many shards to split the work into: never more than the GPUs allowed."""
+        if self.workers > 0:
+            return min(self.workers, len(self.gpus)) if self.gpus else self.workers
+        return len(self.gpus) if self.gpus else 1
 
     @classmethod
     def from_config(cls, config, tool: str) -> "RemoteSettings":
@@ -60,6 +70,7 @@ class RemoteSettings:
                                       f"~/virus_allostery/{config.run_name}")),
             setup=[setup] if isinstance(setup, str) else [str(s) for s in setup],
             gpus=[int(g) for g in gpus] if gpus else None,
+            workers=int(config.get(f"{base}.workers", 0) or 0),
             poll_seconds=float(config.get(f"{base}.poll_seconds", 60)),
             timeout_hours=float(config.get(f"{base}.timeout_hours", 72)),
         )
@@ -74,31 +85,46 @@ def remote_path(path: str) -> str:
     return shlex.quote(path)
 
 
-def gpu_selection(gpus: Optional[List[int]]) -> str:
-    """Shell that points CUDA_VISIBLE_DEVICES at the least-loaded allowed GPU.
+def gpu_assignment(gpus: Optional[List[int]], workers: int) -> str:
+    """Shell that fills ``GPU_LIST`` with exactly ``workers`` entries.
 
-    Leaves the variable alone when ``nvidia-smi`` is missing or lists nothing,
-    so a CPU-only test machine still runs the job.
+    Listed GPUs are used in order. With none listed the least-loaded ones are
+    read from ``nvidia-smi`` at run time. The array is then padded with empty
+    strings, which mean "leave CUDA_VISIBLE_DEVICES alone", because a short list
+    would silently leave shards unrun -- a missing GPU should slow the job down,
+    not drop part of it.
     """
-    allowed = ("," + ",".join(str(g) for g in gpus) + ",") if gpus else ""
-    return (
-        "if command -v nvidia-smi >/dev/null 2>&1; then\n"
-        "  GPU=$(nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits"
-        " | awk -F', *' -v allowed=\"" + allowed + "\""
-        " '(allowed == \"\" || index(allowed, \",\" $1 \",\") > 0) {print $2, $1}'"
-        " | sort -n | head -1 | awk '{print $2}')\n"
-        "  if [ -n \"$GPU\" ]; then export CUDA_VISIBLE_DEVICES=\"$GPU\";"
-        " echo \"using GPU $GPU\"; fi\n"
-        "fi\n")
+    lines = [f"WORKERS={workers}"]
+    if gpus:
+        lines.append("GPU_LIST=(" + " ".join(str(int(g)) for g in gpus[:workers]) + ")")
+    else:
+        lines += [
+            "GPU_LIST=()",
+            "if command -v nvidia-smi >/dev/null 2>&1; then",
+            "  while read -r _g; do GPU_LIST+=(\"$_g\"); done < <(",
+            "    nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits"
+            " | sort -t, -k2 -n | head -n \"$WORKERS\" | awk -F', *' '{print $1}')",
+            "fi",
+        ]
+    lines += [
+        'while [ "${#GPU_LIST[@]}" -lt "$WORKERS" ]; do GPU_LIST+=(""); done',
+        'echo "workers: $WORKERS, GPUs: ${GPU_LIST[*]:-default}"',
+    ]
+    return "\n".join(lines)
 
 
 def job_script(tool: str, body: str, settings: RemoteSettings) -> str:
     """The script that runs on the remote machine.
 
     It records ``running``/``done``/``failed:<code>`` and its PID, so the driver
-    can tell a finished job from one that was killed.
+    can tell a finished job from one that was killed. ``body`` is the work for
+    one shard, with ``$n`` standing for the two-digit shard number; it is run
+    once per worker, each pinned to its own GPU with ``CUDA_VISIBLE_DEVICES``
+    and writing to its own log. The job fails if any worker does.
     """
     status = f".{tool}.status"
+    indented = "\n".join("    " + line if line.strip() else line
+                          for line in body.strip().splitlines())
     lines = [
         "#!/usr/bin/env bash",
         'cd "$(dirname "$0")"',
@@ -109,8 +135,24 @@ def job_script(tool: str, body: str, settings: RemoteSettings) -> str:
         # no -u: conda's activate scripts read variables that are not set
         "set -eo pipefail",
         *settings.setup,
-        gpu_selection(settings.gpus).rstrip(),
-        body.strip(),
+        gpu_assignment(settings.gpus, settings.worker_count),
+        "mkdir -p logs",
+        "pids=()",
+        'for i in "${!GPU_LIST[@]}"; do',
+        '  n=$(printf "%02d" "$i")',
+        "  (",
+        '    gpu="${GPU_LIST[$i]}"',
+        '    if [ -n "$gpu" ]; then export CUDA_VISIBLE_DEVICES="$gpu"; fi',
+        '    echo "worker $n on GPU ${gpu:-default}"',
+        "    set -eo pipefail",
+        indented,
+        '  ) > "logs/worker.$n.log" 2>&1 &',
+        "  pids+=($!)",
+        "done",
+        "rc=0",
+        'for p in "${pids[@]}"; do wait "$p" || rc=1; done',
+        '[ "$rc" -eq 0 ] || tail -n 25 logs/worker.*.log',
+        'exit "$rc"',
         "",
     ]
     return "\n".join(lines)
@@ -193,8 +235,9 @@ def run_remote(settings: RemoteSettings, *, tool: str, step: int, input_dir: Pat
              f"{{ setsid nohup bash run_{tool}.sh > {tool}.log 2>&1 < /dev/null & }} ; "
              "sleep 1; echo launched",
              what="start the job")
-        log.info("s%03d: %s started on %s (detached; safe to close this window)",
-                 step, tool, settings.host)
+        log.info("s%03d: %s started on %s: %d worker(s)%s (detached; safe to close "
+                 "this window)", step, tool, settings.host, settings.worker_count,
+                 f" on GPU {settings.gpus[:settings.worker_count]}" if settings.gpus else "")
     elif state == RUNNING:
         log.info("s%03d: %s is already running on %s; waiting for it", step, tool, settings.host)
     else:
@@ -207,7 +250,8 @@ def run_remote(settings: RemoteSettings, *, tool: str, step: int, input_dir: Pat
             if state == DONE:
                 break
             if state.startswith("failed"):
-                tail = _ssh(transport, settings, f"tail -n 15 {rdir}/{tool}.log",
+                tail = _ssh(transport, settings,
+                            f"cd {rdir} && tail -n 15 {tool}.log logs/worker.*.log 2>/dev/null",
                             what="read the job log", check=False).stdout
                 raise PipelineError(
                     f"s{step:03d}: {tool} failed on {settings.host} ({state}). "
@@ -219,7 +263,9 @@ def run_remote(settings: RemoteSettings, *, tool: str, step: int, input_dir: Pat
                     f"{settings.timeout_hours:g} h; it keeps running.",
                     step=step,
                     instructions=["Re-run with --resume to keep waiting."])
-            last = _ssh(transport, settings, f"tail -n 1 {rdir}/{tool}.log 2>/dev/null",
+            last = _ssh(transport, settings,
+                        f"cd {rdir} 2>/dev/null && {{ tail -qn 1 logs/worker.*.log "
+                        f"2>/dev/null || tail -n 1 {tool}.log 2>/dev/null; }} | tail -n 1",
                         what="read the job log", check=False).stdout.strip()
             log.info("s%03d: %s running on %s%s", step, tool, settings.host,
                      f" -- {last[:100]}" if last else "")

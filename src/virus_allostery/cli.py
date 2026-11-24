@@ -41,7 +41,7 @@ def _now() -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="virus-allostery",
+        prog="allopalm",
         description="Find conserved, druggable, allosterically-coupled pockets "
                     "on a viral RNA-dependent RNA polymerase family.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -70,7 +70,11 @@ def build_parser() -> argparse.ArgumentParser:
                         help="run ColabFold on this SSH host (as in ~/.ssh/config) instead "
                              "of stopping for you to do it")
     parser.add_argument("--gpus", default=None, metavar="N,N,...",
-                        help="GPU indices the remote job may use (default: any)")
+                        help="GPU indices ColabFold may use, e.g. 2,3,4. One worker runs "
+                             "on each, side by side (default: the least-loaded GPU)")
+    parser.add_argument("--workers", type=int, default=None, metavar="N",
+                        help="how many GPUs to fold on at once (default: as many as "
+                             "--gpus lists)")
     parser.add_argument("--from", dest="from_step", type=int, default=FIRST_STEP,
                         metavar="N", help=f"first step to run (default {FIRST_STEP})")
     parser.add_argument("--to", dest="to_step", type=int, default=LAST_STEP,
@@ -132,14 +136,20 @@ def _overrides(args: argparse.Namespace) -> Optional[dict]:
     overrides: dict = {}
     if args.run_name:
         overrides["run_name"] = args.run_name
+    colabfold: dict = {}
     if args.gpu_host:
-        colabfold = {"mode": "remote", "host": args.gpu_host}
-        if args.gpus:
-            try:
-                colabfold["gpus"] = [int(g) for g in str(args.gpus).split(",") if g.strip()]
-            except ValueError:
-                raise PipelineError(f"--gpus must be a comma-separated list of integers, "
-                                    f"got {args.gpus!r}") from None
+        colabfold.update(mode="remote", host=args.gpu_host)
+    if args.gpus:
+        try:
+            colabfold["gpus"] = [int(g) for g in str(args.gpus).split(",") if g.strip()]
+        except ValueError:
+            raise PipelineError(f"--gpus must be a comma-separated list of integers, "
+                                f"got {args.gpus!r}") from None
+    if args.workers is not None:
+        if args.workers < 1:
+            raise PipelineError(f"--workers must be at least 1, got {args.workers}")
+        colabfold["workers"] = args.workers
+    if colabfold:
         overrides["external"] = {"colabfold": colabfold}
     return overrides or None
 

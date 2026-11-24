@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+title: "allopalm: conserved, druggable, allosterically coupled pockets on the palm domain of viral RdRps"
+message: "If you use this software, please cite it as below, together with the tools listed in the README's References section."
+type: software
+authors:
+  # Change this to how you want to be credited, and add your ORCID if you have one.
+  - family-names: "Kabadayı"
+    given-names: "Sedanur"
+    # orcid: "https://orcid.org/0000-0000-0000-0000"
+repository-code: "https://github.com/sedanur-kabadayi/allopalm"
+license: MIT
+version: 0.3.0
+date-released: "2026-11-24"
+abstract: >-
+  A configurable pipeline that finds conserved, druggable pockets on the palm
+  (palmcore) domain of viral RNA-dependent RNA polymerases. For a given viral
+  family it collects PalmDB palmcores and their full-length polymerases, folds
+  both with ColabFold, keeps pockets that fpocket and P2Rank agree on and that
+  are present in both the isolated palmcore and the full-length context, scores
+  the residues by pocket frequency and sequence conservation, and annotates the
+  ranked candidates with local energetic frustration.
+keywords:
+  - RNA-dependent RNA polymerase
+  - RdRp
+  - palmprint
+  - allostery
+  - binding site prediction
+  - antiviral drug discovery

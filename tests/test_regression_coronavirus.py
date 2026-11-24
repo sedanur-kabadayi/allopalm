@@ -12,7 +12,7 @@ the test is useful now rather than only once everything is reconstructed.
                                     expected_regions.csv
     tier 2  conservation     s010 -> s012, which additionally needs the pocket
                              CSVs, the residue mapping and the two MSAs.
-    tier 3  frustration      s013 on top, which needs the FrustraAI CSV.
+    tier 3  frustration      s013 on top, which needs the FrustrAI-Seq CSV.
 
 Fixture directory: ``tests/data/coronavirus/`` — **gitignored**. It holds
 unpublished research results and this repository is public, so nothing in it is

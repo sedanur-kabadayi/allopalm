@@ -64,7 +64,7 @@ STEPS: List[StepSpec] = [
              "Conserved pocket residues"),
     StepSpec(12, "rank_pockets", "s012_rank_pockets",
              "Final filtering and ranking of pocket regions"),
-    # FrustraAI is run outside this pipeline and there is nothing to download, so
+    # FrustrAI-Seq is run outside this pipeline and there is nothing to download, so
     # the step runs when its CSV is present and is skipped, loudly, when it is not.
     StepSpec(13, "frustration", "s013_frustration",
              "Frustration x conservation, merged into the ranked pockets",
@@ -103,7 +103,7 @@ def should_skip(spec: StepSpec, config, paths=None) -> Optional[str]:
         if config.get("frustration.required", False):
             return None                     # run it, and fail loudly if the file is missing
         if not configured or not paths.resolve(configured).exists():
-            return ("no FrustraAI CSV" + (f" at {configured}" if configured else "")
+            return ("no FrustrAI-Seq CSV" + (f" at {configured}" if configured else "")
                     + ": the ranking from step 012 is final. Add the CSV (and "
                       "re-run with --from 13) to merge frustration into it.")
     return None

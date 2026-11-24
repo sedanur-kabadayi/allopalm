@@ -226,7 +226,7 @@ class TestStepThirteenIsOptional(unittest.TestCase):
         tmp, root, config, paths = project()
         self.addCleanup(tmp.cleanup)
         spec = step_by_number(13)
-        self.assertIn("no FrustraAI CSV", should_skip(spec, config, paths))
+        self.assertIn("no FrustrAI-Seq CSV", should_skip(spec, config, paths))
         csv = root / config.get("frustration.csv")
         csv.parent.mkdir(parents=True, exist_ok=True)
         csv.write_text("id\n")

@@ -461,6 +461,11 @@ def validate(config: Config) -> None:
             if gpus is not None and (not isinstance(gpus, list) or not all(
                     isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in gpus)):
                 e.append(f"external.{tool}.gpus must be a list of GPU indices, e.g. [2, 3]")
+        workers = g(f"external.{tool}.workers", None)
+        if workers is not None and (not isinstance(workers, int)
+                                    or isinstance(workers, bool) or workers < 0):
+            e.append(f"external.{tool}.workers must be a non-negative integer "
+                     "(0 means one worker per listed GPU)")
 
     if e:
         bullet = "\n  - ".join(e)

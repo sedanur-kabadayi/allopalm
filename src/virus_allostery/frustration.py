@@ -1,4 +1,4 @@
-"""Loading and validating a FrustraAI per-residue table.
+"""Loading and validating a FrustrAI-Seq per-residue table.
 
 Two things are checked on load, because both failures are silent and both make
 every number downstream wrong:
@@ -74,7 +74,7 @@ def load_frustration_csv(path, *, lower_is_more_frustrated: bool = True) -> Frus
     if not path.exists():
         raise PipelineError(
             f"frustration CSV not found: {path}\n"
-            "  Set frustration.csv to the FrustraAI per-residue output "
+            "  Set frustration.csv to the FrustrAI-Seq per-residue output "
             "(id,residue,frustration_index,frustration_class,surprisal)."
         )
 

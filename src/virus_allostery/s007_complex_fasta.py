@@ -25,14 +25,15 @@ from __future__ import annotations
 import shlex
 from pathlib import Path
 from string import ascii_uppercase
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from .errors import PipelineError, ValidationError
 from .external import ExternalRequest, has_files, obtain_results
 from .stepbase import StepPlan, StepResult, main_for
 from .steps import step_by_number
-from .util import (FastaRecord, ensure_dir, get_logger, read_fasta, read_table,
-                   require_tool, run_cmd, write_fasta, write_table)
+from .util import (FastaRecord, balanced_shards, ensure_dir, get_logger,
+                   read_fasta, read_table, require_tool, run_cmd, write_fasta,
+                   write_table)
 
 SPEC = step_by_number(7)
 log = get_logger(SPEC.module)
@@ -73,6 +74,8 @@ def plan(config, paths) -> StepPlan:
 
 #: a warning threshold, not a limit; 0 turns it off
 DEFAULT_MAX_COMPLEX_LENGTH = 3000
+#: sub-directory of the ColabFold input holding one FASTA per worker
+SHARD_DIR = "shards"
 
 
 def complex_length(record) -> int:
@@ -158,10 +161,85 @@ def build_complex_records(config, core_seqs: Dict[str, str],
     return records, chain_map
 
 
+def _cf_args(config) -> str:
+    return " ".join(shlex.quote(str(a))
+                    for a in (config.get("external.colabfold.args", []) or []))
+
+
+def worker_count(config) -> int:
+    """How many ColabFold predictions to run side by side, one per GPU."""
+    from .remote import RemoteSettings
+
+    workers = int(config.get("external.colabfold.workers", 0) or 0)
+    gpus = config.get("external.colabfold.gpus", None) or []
+    if workers > 0:
+        return min(workers, len(gpus)) if gpus else workers
+    return len(gpus) if gpus else 1
+
+
+def write_shards(out_dir: Path, records_by_set: Dict[str, List[FastaRecord]],
+                 workers: int) -> List[Path]:
+    """One FASTA per worker per model set, named ``<set>.<NN>.fasta``.
+
+    Shard *NN* of every set is folded by worker *NN*, so the two sets are
+    balanced independently: a worker gets a fair share of the long complexes
+    *and* of the short palmcores rather than all of one kind.
+    """
+    shard_dir = ensure_dir(out_dir / SHARD_DIR)
+    written: List[Path] = []
+    for name, records in records_by_set.items():
+        for index, shard in enumerate(balanced_shards(records, workers)):
+            written.append(write_fasta(shard_dir / f"{name}.{index:02d}.fasta", shard))
+    return written
+
+
+def _run_colabfold_jobs(jobs: List["tuple[Path, Path, Optional[int]]"],
+                        extra: List[str]) -> None:
+    """Run ``(fasta, out_dir, gpu)`` jobs, those on different GPUs at the same time."""
+    import os
+    import subprocess
+    from collections import defaultdict
+
+    by_gpu: Dict[Optional[int], List["tuple[Path, Path]"]] = defaultdict(list)
+    for fasta, target, gpu in jobs:
+        by_gpu[gpu].append((fasta, target))
+
+    running = []
+    for gpu, queue in by_gpu.items():
+        env = dict(os.environ)
+        if gpu is not None:
+            env["CUDA_VISIBLE_DEVICES"] = str(gpu)
+        script = " && ".join(
+            " ".join(shlex.quote(part) for part in
+                     ["colabfold_batch", *[str(a) for a in extra], str(f), str(o)])
+            for f, o in queue)
+        log.info("GPU %s: %d job(s)", gpu if gpu is not None else "default", len(queue))
+        running.append((gpu, subprocess.Popen(["bash", "-c", script], env=env)))
+
+    failed = [str(gpu) for gpu, process in running if process.wait() != 0]
+    if failed:
+        raise PipelineError(
+            f"colabfold failed on GPU(s) {', '.join(failed)}. Its output is above; "
+            "re-run with --resume to retry (finished predictions are kept).")
+
+
 def _colabfold_runner(config, paths):
     def run_colabfold(input_dir: Path, out_dir: Path) -> None:
         require_tool("colabfold_batch", why="external.colabfold.mode is 'run'")
         extra = config.get("external.colabfold.args", []) or []
+        workers = worker_count(config)
+        gpus = [int(g) for g in (config.get("external.colabfold.gpus", None) or [])]
+
+        if workers > 1:
+            jobs = []
+            for shard in sorted((input_dir / SHARD_DIR).glob("*.fasta")):
+                model_set, index, _ = shard.name.split(".", 2)
+                gpu = gpus[int(index) % len(gpus)] if gpus else None
+                jobs.append((shard, ensure_dir(out_dir / model_set / index), gpu))
+            log.info("colabfold: %d shard(s) over %d worker(s)", len(jobs), workers)
+            _run_colabfold_jobs(jobs, extra)
+            return
+
         for fasta in sorted(input_dir.glob("*.fasta")):
             target = ensure_dir(out_dir / fasta.stem)
             run_cmd(["colabfold_batch", *[str(a) for a in extra],
@@ -222,6 +300,13 @@ def run(config, paths) -> StepResult:
         "chain_order": "A=palmcore", "core_chain": "A",
     } for r in palmcore_records)
 
+    workers = worker_count(config)
+    shards = write_shards(out_dir, {"complex": records, "palmcore": palmcore_records},
+                          workers)
+    if workers > 1:
+        log.info("%d shard(s) for %d parallel worker(s), one GPU each",
+                 len(shards), workers)
+
     chainmap_path = write_table(step_dir / OUT_CHAINMAP, chain_map,
                                 fieldnames=CHAINMAP_FIELDS)
 
@@ -245,12 +330,10 @@ def run(config, paths) -> StepResult:
             f"{step_dir / RESULTS_DIRNAME}/palmcore\n"
         ),
         remote_body=(
-            "colabfold_batch " + " ".join(
-                shlex.quote(str(a)) for a in (config.get("external.colabfold.args", []) or []))
-            + " {inputs}/complex.fasta {results}/complex\n"
-            "colabfold_batch " + " ".join(
-                shlex.quote(str(a)) for a in (config.get("external.colabfold.args", []) or []))
-            + " {inputs}/palmcore.fasta {results}/palmcore\n"),
+            "colabfold_batch " + _cf_args(config)
+            + " {inputs}/" + SHARD_DIR + "/complex.$n.fasta {results}/complex/$n\n"
+            "colabfold_batch " + _cf_args(config)
+            + " {inputs}/" + SHARD_DIR + "/palmcore.$n.fasta {results}/palmcore/$n\n"),
         instructions=[
             "Both FASTA files must be predicted: the complex models and the "
             "palmcore models. Step 010 intersects pockets found on both.",

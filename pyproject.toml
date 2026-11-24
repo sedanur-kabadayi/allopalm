@@ -29,6 +29,9 @@ xlsx = ["openpyxl>=3.1"]
 dev = ["pytest>=7"]
 
 [project.scripts]
+# `allopalm` is the name to type; `virus-allostery` is kept as an alias so
+# existing scripts and docs keep working.
+allopalm = "virus_allostery.cli:main"
 virus-allostery = "virus_allostery.cli:main"
 
 [tool.setuptools.packages.find]

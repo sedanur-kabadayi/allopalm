@@ -305,3 +305,24 @@ def ensure_dir(path) -> Path:
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def balanced_shards(records: Sequence["FastaRecord"], n: int) -> List[List["FastaRecord"]]:
+    """Split records into ``n`` groups of roughly equal predicted folding cost.
+
+    Folding time grows faster than length (attention is quadratic in it), so a
+    shard of ten 2,000 aa complexes is not the same work as ten 400 aa
+    palmcores. Longest first into whichever shard is lightest so far, with
+    length squared as the cost proxy. Empty shards are possible only when there
+    are fewer records than shards, and are returned as empty lists so that
+    shard *i* always exists.
+    """
+    if n < 1:
+        raise ValueError(f"need at least one shard, got {n}")
+    shards: List[List["FastaRecord"]] = [[] for _ in range(n)]
+    cost = [0] * n
+    for record in sorted(records, key=lambda r: -len(r.seq)):
+        lightest = min(range(n), key=lambda i: (cost[i], i))
+        shards[lightest].append(record)
+        cost[lightest] += len(record.seq) ** 2
+    return shards
