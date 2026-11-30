@@ -127,3 +127,6 @@ external:
   colabfold: {mode: submit}
   fpocket: {mode: run}
   p2rank: {mode: run}
+  # The local runner passes only these args, so the accelerator is named here;
+  # without it FrustrAI-Seq falls back to 'auto'.
+  frustraiseq: {mode: run, args: ["--accelerator", "cuda"]}

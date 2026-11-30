@@ -157,6 +157,26 @@ echo 'export PATH="$PATH:$HOME/miniforge3/envs/colabfold/bin"' \
     > "$CONDA_PREFIX/etc/conda/activate.d/colabfold.sh"
 ```
 
+FrustrAI-Seq (step 013) is the same story, and the same one line solves it.
+Appending rather than prepending is what keeps these environments from
+shadowing `allopalm`'s own tools; each console script carries its own
+interpreter in its shebang, so it runs correctly from any PATH:
+
+```bash
+echo 'export PATH="$PATH:$HOME/miniforge3/envs/frustraiseq/bin"' \
+    > "$CONDA_PREFIX/etc/conda/activate.d/frustraiseq.sh"
+```
+
+Step 013 skips itself when no frustration table exists and `frustraiseq` is not
+on PATH, so a missing install costs you the frustration columns, never the run.
+Name the accelerator in the config, because `mode: run` passes only what
+`external.frustraiseq.args` holds and the tool otherwise chooses for itself:
+
+```yaml
+external:
+  frustraiseq: {mode: run, args: ["--accelerator", "cuda"]}
+```
+
 ### Manual cycle (`submit` mode)
 
 ```bash
