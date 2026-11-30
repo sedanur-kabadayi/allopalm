@@ -28,10 +28,10 @@ from string import ascii_uppercase
 from typing import Dict, List, Optional
 
 from .errors import PipelineError, ValidationError
-from .external import ExternalRequest, has_files, obtain_results
+from .external import covers, ExternalRequest, obtain_results
 from .stepbase import StepPlan, StepResult, main_for
 from .steps import step_by_number
-from .util import (FastaRecord, balanced_shards, ensure_dir, get_logger,
+from .util import (FastaRecord, balanced_shards_by_set, ensure_dir, get_logger,
                    read_fasta, read_table, require_tool, run_cmd, write_fasta,
                    write_table)
 
@@ -46,6 +46,7 @@ OUT_DIR = "colabfold_input"
 OUT_COMPLEX = "complex.fasta"
 OUT_PALMCORE = "palmcore.fasta"
 OUT_CHAINMAP = "chain_map.tsv"
+TODO_DIR = "todo"
 RESULTS_DIRNAME = "colabfold_out"
 
 CHAINMAP_FIELDS = ["model_set", "model_id", "n_chains", "chain_order", "core_chain"]
@@ -181,16 +182,32 @@ def write_shards(out_dir: Path, records_by_set: Dict[str, List[FastaRecord]],
                  workers: int) -> List[Path]:
     """One FASTA per worker per model set, named ``<set>.<NN>.fasta``.
 
-    Shard *NN* of every set is folded by worker *NN*, so the two sets are
-    balanced independently: a worker gets a fair share of the long complexes
-    *and* of the short palmcores rather than all of one kind.
+    Shard *NN* of every set is folded by worker *NN*.  The sets are balanced
+    *together*, not one at a time, so that a worker holding an expensive
+    complex is given correspondingly fewer palmcores and every worker finishes
+    at about the same time.
     """
     shard_dir = ensure_dir(out_dir / SHARD_DIR)
     written: List[Path] = []
-    for name, records in records_by_set.items():
-        for index, shard in enumerate(balanced_shards(records, workers)):
+    for name, shards in balanced_shards_by_set(records_by_set, workers).items():
+        for index, shard in enumerate(shards):
             written.append(write_fasta(shard_dir / f"{name}.{index:02d}.fasta", shard))
     return written
+
+
+def finished_predictions(out_dir: Path) -> set:
+    """Ids ColabFold has already finished anywhere under ``out_dir``.
+
+    ColabFold marks a finished job with ``<id>.done.txt`` and skips it on a
+    re-run -- but only within the one output directory it was given.  Workers
+    each have their own, so a record that moved between workers would be
+    folded a second time.  Collecting the markers across the whole tree keeps
+    a resumed run from redoing hours of work.
+    """
+    if not out_dir.exists():
+        return set()
+    return {path.name[: -len(".done.txt")]
+            for path in out_dir.rglob("*.done.txt")}
 
 
 def _run_colabfold_jobs(jobs: List["tuple[Path, Path, Optional[int]]"],
@@ -223,6 +240,43 @@ def _run_colabfold_jobs(jobs: List["tuple[Path, Path, Optional[int]]"],
             "re-run with --resume to retry (finished predictions are kept).")
 
 
+def _remaining_jobs(input_dir: Path, out_dir: Path, workers: int,
+                    gpus: List[int]) -> "tuple[List[tuple[Path, Path, Optional[int]]], int]":
+    """``(fasta, out_dir, gpu)`` for the work still to do, balanced afresh.
+
+    The shards on disk balance the *whole* family.  On a resumed run most of
+    that is already folded, and what is left is not divided evenly by the same
+    split -- a worker that drew the expensive complexes has had them done for
+    hours, yet its palmcore share stays small while another worker carries
+    sixty.  So the finished records are removed first and the remainder is
+    balanced again, which is what keeps every GPU busy to the end.
+
+    The trimmed shards are written to a subdirectory of their own: the shard
+    glob is not recursive, so they are never mistaken for shards themselves.
+    """
+    done = finished_predictions(out_dir)
+    by_set: Dict[str, List[FastaRecord]] = {}
+    for shard in sorted((input_dir / SHARD_DIR).glob("*.fasta")):
+        model_set = shard.name.split(".", 1)[0]
+        by_set.setdefault(model_set, []).extend(read_fasta(shard))
+
+    total = sum(len(records) for records in by_set.values())
+    remaining = {name: [r for r in records if r.id not in done]
+                 for name, records in by_set.items()}
+    skipped = total - sum(len(records) for records in remaining.values())
+
+    todo_dir = ensure_dir(input_dir / SHARD_DIR / TODO_DIR)
+    jobs: List["tuple[Path, Path, Optional[int]]"] = []
+    for name, shards in balanced_shards_by_set(remaining, workers).items():
+        for index, shard_records in enumerate(shards):
+            if not shard_records:
+                continue
+            todo = write_fasta(todo_dir / f"{name}.{index:02d}.fasta", shard_records)
+            gpu = gpus[index % len(gpus)] if gpus else None
+            jobs.append((todo, ensure_dir(out_dir / name / f"{index:02d}"), gpu))
+    return jobs, skipped
+
+
 def _colabfold_runner(config, paths):
     def run_colabfold(input_dir: Path, out_dir: Path) -> None:
         require_tool("colabfold_batch", why="external.colabfold.mode is 'run'")
@@ -231,11 +285,12 @@ def _colabfold_runner(config, paths):
         gpus = [int(g) for g in (config.get("external.colabfold.gpus", None) or [])]
 
         if workers > 1:
-            jobs = []
-            for shard in sorted((input_dir / SHARD_DIR).glob("*.fasta")):
-                model_set, index, _ = shard.name.split(".", 2)
-                gpu = gpus[int(index) % len(gpus)] if gpus else None
-                jobs.append((shard, ensure_dir(out_dir / model_set / index), gpu))
+            jobs, skipped = _remaining_jobs(input_dir, out_dir, workers, gpus)
+            if skipped:
+                log.info("colabfold: %d prediction(s) already finished, skipping", skipped)
+            if not jobs:
+                log.info("colabfold: every prediction is already finished")
+                return
             log.info("colabfold: %d shard(s) over %d worker(s)", len(jobs), workers)
             _run_colabfold_jobs(jobs, extra)
             return
@@ -321,7 +376,11 @@ def run(config, paths) -> StepResult:
         step_dir=step_dir,
         input_dir=out_dir,
         out_dirname=RESULTS_DIRNAME,
-        is_complete=has_files("*.pdb", minimum=1),
+        is_complete=covers(
+            [r.id for r in records] + [r.id for r in palmcore_records],
+            ("{id}.done.txt", "{id}_unrelaxed_rank_001*.pdb",
+             "{id}_relaxed_rank_001*.pdb"),
+            label="prediction"),
         local_runner=_colabfold_runner(config, paths),
         job_script_body=(
             f"colabfold_batch {out_dir / OUT_COMPLEX} "

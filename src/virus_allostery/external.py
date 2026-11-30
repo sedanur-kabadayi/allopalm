@@ -27,11 +27,12 @@ with a ColabFold batch.
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import stat
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, List, Optional, Sequence
+from typing import Callable, Iterable, List, Optional, Sequence
 
 from .errors import PipelineError, PipelineStop
 from .util import ensure_dir, get_logger
@@ -202,6 +203,44 @@ def has_files(pattern: str, minimum: int = 1) -> Callable[[Path], "tuple[bool, s
         if len(found) < minimum:
             return False, (f"found {len(found)} file(s) matching {pattern!r}, "
                            f"need at least {minimum}")
+        return True, ""
+
+    return check
+
+
+def covers(expected: Iterable[str], templates: Sequence[str], *,
+           directories: bool = False, label: str = "prediction") -> Callable[[Path], "tuple[bool, str]"]:
+    """Completeness check: every expected id has an output of its own.
+
+    ``has_files(..., minimum=1)`` asks only whether the tool produced
+    *anything*, so an interrupted run looks finished and ``--resume`` walks
+    straight past it into the analysis steps with a partial set.  This asks the
+    question that actually matters -- is every input accounted for -- and names
+    what is missing when it is not.
+
+    An id is covered when some entry matches any of ``templates`` with ``{id}``
+    filled in.  Several templates are allowed because a tool's own marker file
+    (ColabFold's ``.done.txt``) may be absent from results imported from
+    elsewhere, where only the models themselves survive.
+    """
+    wanted = sorted({str(e) for e in expected})
+
+    def check(directory: Path) -> "tuple[bool, str]":
+        if not directory.exists():
+            return False, f"{directory} does not exist"
+        names = [p.name for p in directory.rglob("*")
+                 if (p.is_dir() if directories else p.is_file())]
+        missing = [
+            item for item in wanted
+            if not any(fnmatch.fnmatch(name, template.format(id=item))
+                       for template in templates
+                       for name in names)
+        ]
+        if missing:
+            shown = ", ".join(missing[:3])
+            more = f", and {len(missing) - 3} more" if len(missing) > 3 else ""
+            return False, (f"{len(missing)} of {len(wanted)} {label}(s) missing "
+                           f"({shown}{more})")
         return True, ""
 
     return check

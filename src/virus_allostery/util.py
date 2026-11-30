@@ -326,3 +326,35 @@ def balanced_shards(records: Sequence["FastaRecord"], n: int) -> List[List["Fast
         shards[lightest].append(record)
         cost[lightest] += len(record.seq) ** 2
     return shards
+
+
+def balanced_shards_by_set(records_by_set: Mapping[str, Sequence["FastaRecord"]],
+                           n: int) -> Dict[str, List[List["FastaRecord"]]]:
+    """Split several model sets over ``n`` workers, balancing their TOTAL cost.
+
+    Balancing each set on its own leaves the totals lopsided.  A worker that
+    drew two 2,200 aa complexes still receives a full share of the 380 aa
+    palmcores, so it runs long after the others have finished and their GPUs
+    stand idle -- shards are static, so nobody takes over its queue.  Summing
+    the cost across sets gives every worker the same total work, whichever set
+    it comes from, while keeping the sets in separate files: they are folded
+    into separate output trees and carry different chain maps.
+
+    Returns ``{set name: [shard 0, shard 1, ...]}``; shard *i* of every set
+    belongs to worker *i*, and a shard may be empty when the work does not
+    divide that far.
+    """
+    if n < 1:
+        raise ValueError(f"need at least one shard, got {n}")
+    shards: Dict[str, List[List["FastaRecord"]]] = {
+        name: [[] for _ in range(n)] for name in records_by_set
+    }
+    cost = [0] * n
+    tagged = [(name, record)
+              for name, records in records_by_set.items()
+              for record in records]
+    for name, record in sorted(tagged, key=lambda pair: -len(pair[1].seq)):
+        lightest = min(range(n), key=lambda i: (cost[i], i))
+        shards[name][lightest].append(record)
+        cost[lightest] += len(record.seq) ** 2
+    return shards

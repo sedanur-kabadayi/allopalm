@@ -387,3 +387,195 @@ class TestResidueRangeChain(unittest.TestCase):
         out = score_cluster(cluster, {"avg_rdrp": 1, "avg_palm": 2, "avg_cons": 1})
         self.assertEqual(out["residue_range"].split("-")[0].split("_")[0],
                          out["residues"].split()[0].split("_")[0])
+
+
+class TestCrossSetBalance(unittest.TestCase):
+    """The two model sets must be balanced together, not one at a time."""
+
+    def setUp(self):
+        from virus_allostery.util import balanced_shards_by_set
+        self.split = balanced_shards_by_set
+
+    def influenza_like(self):
+        """6 complexes of ~2,200 aa and 279 palmcores of ~380 aa, as a real run."""
+        return {
+            "complex": [FastaRecord(id=f"c{i}", seq="A" * 2232) for i in range(6)],
+            "palmcore": [FastaRecord(id=f"p{i}", seq="A" * 380) for i in range(279)],
+        }
+
+    def cost(self, shards, worker):
+        return sum(len(r.seq) ** 2
+                   for per_set in shards.values()
+                   for r in per_set[worker])
+
+    def test_every_record_lands_in_exactly_one_shard_of_its_own_set(self):
+        shards = self.split(self.influenza_like(), 4)
+        for name, records_in in self.influenza_like().items():
+            flat = [r.id for shard in shards[name] for r in shard]
+            self.assertEqual(sorted(flat), sorted(r.id for r in records_in))
+            self.assertEqual(len(flat), len(set(flat)))
+
+    def test_a_worker_holding_two_complexes_gets_fewer_palmcores(self):
+        shards = self.split(self.influenza_like(), 4)
+        by_worker = [(len(shards["complex"][w]), len(shards["palmcore"][w]))
+                     for w in range(4)]
+        heavy = [p for c, p in by_worker if c == 2]
+        light = [p for c, p in by_worker if c == 1]
+        self.assertTrue(heavy and light, f"expected a 2/2/1/1 split, got {by_worker}")
+        self.assertLess(max(heavy), min(light))
+
+    def test_total_cost_is_balanced_within_one_complex(self):
+        """What the old per-set split got wrong: totals, not per-set counts."""
+        shards = self.split(self.influenza_like(), 4)
+        costs = [self.cost(shards, w) for w in range(4)]
+        self.assertLess(max(costs) - min(costs), 2232 ** 2)
+
+    def test_beats_balancing_each_set_separately(self):
+        sets = self.influenza_like()
+        joint = [self.cost(self.split(sets, 4), w) for w in range(4)]
+        apart = [0] * 4
+        for records_in in sets.values():
+            for w, shard in enumerate(balanced_shards(records_in, 4)):
+                apart[w] += sum(len(r.seq) ** 2 for r in shard)
+        self.assertLess(max(joint), max(apart))
+
+    def test_shard_i_exists_for_every_set_even_when_empty(self):
+        shards = self.split({"complex": records(2000), "palmcore": records(*[380] * 9)}, 4)
+        self.assertEqual(len(shards["complex"]), 4)
+        self.assertEqual(sum(len(s) for s in shards["complex"]), 1)
+
+    def test_zero_shards_is_an_error(self):
+        with self.assertRaises(ValueError):
+            self.split({"complex": records(10)}, 0)
+
+
+class TestFinishedPredictions(unittest.TestCase):
+    """A resumed run must not refold what is already on disk."""
+
+    def test_markers_are_found_across_every_worker_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / "palmcore" / "00").mkdir(parents=True)
+            (out / "palmcore" / "02").mkdir(parents=True)
+            (out / "palmcore" / "00" / "AVM87635.1.done.txt").touch()
+            (out / "palmcore" / "02" / "QCF29600.1.done.txt").touch()
+            found = s007.finished_predictions(out)
+            self.assertEqual(found, {"AVM87635.1", "QCF29600.1"})
+
+    def test_the_version_dot_of_an_accession_survives(self):
+        """``Path.stem`` would turn 'BFF46955.1' into 'BFF46955'."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            out.mkdir(exist_ok=True)
+            (out / "BFF46955.1.done.txt").touch()
+            self.assertEqual(s007.finished_predictions(out), {"BFF46955.1"})
+
+    def test_a_missing_directory_is_simply_nothing_done(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(s007.finished_predictions(Path(tmp) / "nope"), set())
+
+
+class TestColabfoldCompleteness(unittest.TestCase):
+    """The bug that let a half-folded run count as finished."""
+
+    def setUp(self):
+        from virus_allostery.external import covers
+        self.covers = covers
+        self.templates = ("{id}.done.txt", "{id}_unrelaxed_rank_001*.pdb")
+
+    def test_a_partial_run_is_not_complete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / "a.done.txt").touch()
+            check = self.covers(["a", "b", "c"], self.templates)
+            ok, reason = check(out)
+            self.assertFalse(ok)
+            self.assertIn("2 of 3", reason)
+            self.assertIn("b", reason)
+
+    def test_a_full_run_is_complete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            for name in ("a", "b", "c"):
+                (out / f"{name}.done.txt").touch()
+            ok, _ = self.covers(["a", "b", "c"], self.templates)(out)
+            self.assertTrue(ok)
+
+    def test_imported_results_without_done_markers_still_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / "a_unrelaxed_rank_001_model_3_seed_000.pdb").touch()
+            ok, _ = self.covers(["a"], self.templates)(out)
+            self.assertTrue(ok)
+
+    def test_a_missing_directory_is_not_complete(self):
+        ok, reason = self.covers(["a"], self.templates)(Path("/nonexistent-xyz"))
+        self.assertFalse(ok)
+        self.assertIn("does not exist", reason)
+
+
+class TestResumeRebalances(unittest.TestCase):
+    """On a resumed run the work that is LEFT must be spread evenly."""
+
+    def build(self, tmp, done_ids):
+        """A run part-way through: 6 complexes folded, 109 of 279 palmcores."""
+        shards = Path(tmp) / "in" / s007.SHARD_DIR
+        shards.mkdir(parents=True)
+        sets = {
+            "complex": [FastaRecord(id=f"c{i}", seq="A" * 2232) for i in range(6)],
+            "palmcore": [FastaRecord(id=f"p{i}", seq="A" * 380) for i in range(279)],
+        }
+        from virus_allostery.util import balanced_shards_by_set, write_fasta
+        for name, per_worker in balanced_shards_by_set(sets, 4).items():
+            for index, shard in enumerate(per_worker):
+                write_fasta(shards / f"{name}.{index:02d}.fasta", shard)
+        out = Path(tmp) / "out"
+        out.mkdir()
+        for ident in done_ids:
+            (out / f"{ident}.done.txt").touch()
+        return Path(tmp) / "in", out
+
+    def test_remaining_work_is_split_evenly_not_inherited_from_the_old_split(self):
+        done = [f"c{i}" for i in range(6)] + [f"p{i}" for i in range(109)]
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir, out = self.build(tmp, done)
+            jobs, skipped = s007._remaining_jobs(input_dir, out, 4, [0, 1, 2, 3])
+            self.assertEqual(skipped, 115)
+            counts = sorted(len(read_fasta(f)) for f, _, _ in jobs)
+            self.assertEqual(sum(counts), 170)
+            # Trimming the old split gave 24/29/55/62; an even split is 42/43.
+            self.assertLessEqual(max(counts) - min(counts), 1)
+
+    def test_nothing_left_means_no_jobs(self):
+        done = [f"c{i}" for i in range(6)] + [f"p{i}" for i in range(279)]
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir, out = self.build(tmp, done)
+            jobs, skipped = s007._remaining_jobs(input_dir, out, 4, [0, 1, 2, 3])
+            self.assertEqual(jobs, [])
+            self.assertEqual(skipped, 285)
+
+    def test_a_fresh_run_folds_everything(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir, out = self.build(tmp, [])
+            jobs, skipped = s007._remaining_jobs(input_dir, out, 4, [0, 1, 2, 3])
+            self.assertEqual(skipped, 0)
+            self.assertEqual(sum(len(read_fasta(f)) for f, _, _ in jobs), 285)
+
+    def test_trimmed_shards_are_not_mistaken_for_shards_on_the_next_pass(self):
+        done = [f"c{i}" for i in range(6)]
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir, out = self.build(tmp, done)
+            s007._remaining_jobs(input_dir, out, 4, [0, 1, 2, 3])
+            again, skipped = s007._remaining_jobs(input_dir, out, 4, [0, 1, 2, 3])
+            self.assertEqual(skipped, 6)
+            self.assertEqual(sum(len(read_fasta(f)) for f, _, _ in again), 279)
+
+    def test_each_shard_keeps_its_own_gpu_and_output_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            input_dir, out = self.build(tmp, [])
+            jobs, _ = s007._remaining_jobs(input_dir, out, 4, [5, 6, 7, 8])
+            for fasta, target, gpu in jobs:
+                index = int(fasta.stem.split(".")[1])
+                self.assertEqual(gpu, [5, 6, 7, 8][index])
+                self.assertEqual(target.name, f"{index:02d}")
+                self.assertEqual(target.parent.name, fasta.stem.split(".")[0])
