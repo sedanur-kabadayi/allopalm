@@ -398,9 +398,25 @@ of the family unfolded.
 this pipeline. Progress, state and per-worker logs stay in `remote_dir`
 (`.colabfold.status`, `colabfold.log`, `logs/worker.NN.log`).
 
-**Folding locally on a multi-GPU box.** Drop `--gpu-host` and keep `--gpus`:
-`mode: run` shards the same way and runs one `colabfold_batch` per GPU in
-parallel on this machine.
+**Running on the GPU machine itself.** Install `allopalm` there and drop
+`--gpu-host`, keeping `--gpus`: naming GPUs without a host means "fold here",
+so the input is sharded the same way and one `colabfold_batch` runs per GPU in
+parallel, with no copying at all.
+
+```bash
+allopalm --config config/orthomyxoviridae.yaml --gpus 2,3,4,5 --resume
+```
+
+ColabFold is usually installed in a conda environment of its own, which
+`allopalm`'s environment cannot see. Point to it once and every later run finds
+it, while `allopalm`'s own MMseqs2 and MAFFT still win:
+
+```bash
+conda activate allopalm
+mkdir -p "$CONDA_PREFIX/etc/conda/activate.d"
+echo 'export PATH="$PATH:$HOME/miniforge3/envs/colabfold/bin"' \
+    > "$CONDA_PREFIX/etc/conda/activate.d/colabfold.sh"
+```
 
 ### Manual cycle (`submit` mode)
 
