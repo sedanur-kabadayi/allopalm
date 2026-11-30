@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 from .errors import PipelineError, ValidationError
-from .external import ExternalRequest, has_files, obtain_results
+from .external import ExternalRequest, obtain_results, table_covers
 from .frustration import (HIGHLY, MINIMALLY, NEUTRAL, FrustrationTable,
                           load_frustration_csv, validate_against_sequences)
 from .msa import Alignment, information_content
@@ -283,7 +283,8 @@ def obtain_frustration_csv(config, paths, step_dir: Path,
         step_dir=step_dir,
         input_dir=input_dir,
         out_dirname=FRUSTRAI_RESULTS,
-        is_complete=has_files("*.csv", minimum=1),
+        is_complete=table_covers(sequences, FRUSTRAI_CSV,
+                                 label="palmcore"),
         local_runner=_frustraiseq_runner(config),
         job_script_body=(
             f"frustraiseq predict -i {input_dir}/palmcore.faa "

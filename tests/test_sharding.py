@@ -293,11 +293,12 @@ class TestFpocketInvocation(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             inp, out = Path(tmp) / "in", Path(tmp) / "out"
             inp.mkdir(); out.mkdir()
-            (inp / "ABV64756.2_unrelaxed_rank_001_model_3_seed_000.pdb").write_text("ATOM\n")
+            pdb = inp / "ABV64756.2_unrelaxed_rank_001_model_3_seed_000.pdb"
+            pdb.write_text("ATOM\n")
             with mock.patch.object(s008, "require_tool"), \
                  mock.patch.object(s008, "run_cmd",
                                    lambda cmd, **kw: calls.append((cmd, kw))):
-                s008._fpocket_runner(FakeConfig())(inp, out)
+                s008._fpocket_runner(FakeConfig(), [pdb])(inp, out)
         return calls, out
 
     def test_fpocket_is_given_a_bare_filename_from_its_own_directory(self):
@@ -579,3 +580,104 @@ class TestResumeRebalances(unittest.TestCase):
                 self.assertEqual(gpu, [5, 6, 7, 8][index])
                 self.assertEqual(target.name, f"{index:02d}")
                 self.assertEqual(target.parent.name, fasta.stem.split(".")[0])
+
+
+class TestDetectorCompleteness(unittest.TestCase):
+    """fpocket and P2Rank had the same 'any output means finished' gate."""
+
+    def setUp(self):
+        from virus_allostery.external import covers
+        self.covers = covers
+        self.names = [f"{i}_unrelaxed_rank_001_model_3_seed_000.pdb"
+                      for i in ("CAC19698.1", "QTJ15472.1", "u5885")]
+
+    def test_fpocket_one_result_is_not_all_of_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / f"{Path(self.names[0]).stem}_out").mkdir()
+            check = self.covers([Path(n).stem for n in self.names],
+                                ("{id}_out",), directories=True, label="fpocket result")
+            ok, reason = check(out)
+            self.assertFalse(ok)
+            self.assertIn("2 of 3", reason)
+
+    def test_fpocket_every_result_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            for name in self.names:
+                (out / f"{Path(name).stem}_out").mkdir()
+            ok, _ = self.covers([Path(n).stem for n in self.names],
+                                ("{id}_out",), directories=True)(out)
+            self.assertTrue(ok)
+
+    def test_fpocket_does_not_accept_a_file_where_a_directory_is_required(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            for name in self.names:
+                (out / f"{Path(name).stem}_out").touch()
+            ok, _ = self.covers([Path(n).stem for n in self.names],
+                                ("{id}_out",), directories=True)(out)
+            self.assertFalse(ok)
+
+    def test_p2rank_uses_the_name_including_the_pdb_suffix(self):
+        """P2Rank writes '<file>.pdb_predictions.csv', suffix and all."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            for name in self.names:
+                (out / f"{name}_predictions.csv").touch()
+            ok, _ = self.covers(self.names, ("{id}_predictions.csv",))(out)
+            self.assertTrue(ok)
+
+    def test_p2rank_partial_run_is_caught(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / f"{self.names[0]}_predictions.csv").touch()
+            ok, reason = self.covers(self.names, ("{id}_predictions.csv",),
+                                     label="p2rank result")(out)
+            self.assertFalse(ok)
+            self.assertIn("p2rank result", reason)
+
+
+class TestFrustrationTableCompleteness(unittest.TestCase):
+    """FrustrAI-Seq writes one table, so the check has to read it."""
+
+    def setUp(self):
+        from virus_allostery.external import table_covers
+        self.table_covers = table_covers
+
+    def write(self, directory, ids, name="frustration.csv"):
+        rows = ["id,residue,index"]
+        for ident in ids:
+            rows += [f"{ident},M,0.1", f"{ident},K,0.2"]
+        (directory / name).write_text("\n".join(rows) + "\n")
+
+    def test_a_truncated_table_is_not_complete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            self.write(out, ["u1", "u2"])
+            ok, reason = self.table_covers(["u1", "u2", "u3"], "frustration.csv",
+                                           label="palmcore")(out)
+            self.assertFalse(ok)
+            self.assertIn("u3", reason)
+            self.assertIn("palmcore", reason)
+
+    def test_a_full_table_is_complete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            self.write(out, ["u1", "u2", "u3"])
+            ok, _ = self.table_covers(["u1", "u2", "u3"], "frustration.csv")(out)
+            self.assertTrue(ok)
+
+    def test_some_other_csv_does_not_count(self):
+        """The old check was has_files('*.csv', minimum=1)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            self.write(out, ["u1"], name="something_else.csv")
+            ok, reason = self.table_covers(["u1"], "frustration.csv")(out)
+            self.assertFalse(ok)
+            self.assertIn("missing", reason)
+
+    def test_a_missing_directory_is_not_complete(self):
+        ok, reason = self.table_covers(["u1"], "frustration.csv")(Path("/nonexistent-xyz"))
+        self.assertFalse(ok)
+        self.assertIn("does not exist", reason)

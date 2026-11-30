@@ -27,6 +27,7 @@ with a ColabFold batch.
 
 from __future__ import annotations
 
+import csv
 import fnmatch
 import os
 import stat
@@ -241,6 +242,40 @@ def covers(expected: Iterable[str], templates: Sequence[str], *,
             more = f", and {len(missing) - 3} more" if len(missing) > 3 else ""
             return False, (f"{len(missing)} of {len(wanted)} {label}(s) missing "
                            f"({shown}{more})")
+        return True, ""
+
+    return check
+
+
+def table_covers(expected: Iterable[str], filename: str, *, column: str = "id",
+                 label: str = "sequence") -> Callable[[Path], "tuple[bool, str]"]:
+    """Completeness check for a tool that writes one table for all its inputs.
+
+    :func:`covers` counts files, which says nothing about a tool whose whole
+    output is a single CSV: the file exists from the moment the first row is
+    written, so an interrupted run leaves a table that looks finished and is
+    short.  This reads it and asks which inputs actually have rows.
+    """
+    wanted = sorted({str(e) for e in expected})
+
+    def check(directory: Path) -> "tuple[bool, str]":
+        if not directory.exists():
+            return False, f"{directory} does not exist"
+        path = directory / filename
+        if not path.exists():
+            return False, f"{filename} is missing from {directory}"
+        try:
+            with open(path, newline="") as handle:
+                seen = {(row.get(column) or "").strip()
+                        for row in csv.DictReader(handle)}
+        except (OSError, csv.Error) as exc:
+            return False, f"{filename} cannot be read: {exc}"
+        missing = [item for item in wanted if item not in seen]
+        if missing:
+            shown = ", ".join(missing[:3])
+            more = f", and {len(missing) - 3} more" if len(missing) > 3 else ""
+            return False, (f"{filename} has no rows for {len(missing)} of "
+                           f"{len(wanted)} {label}(s) ({shown}{more})")
         return True, ""
 
     return check

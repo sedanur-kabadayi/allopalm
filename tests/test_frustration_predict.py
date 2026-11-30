@@ -15,7 +15,12 @@ from virus_allostery.errors import PipelineError
 from virus_allostery.util import read_fasta
 
 SEQS = {"u7564": "MKVLATRGDD", "u944": "MKWWATRGDE"}
-CSV = "id,residue,frustration_index,frustration_class,surprisal\nu7564,M,0.1,1,0.3\n"
+#: A complete stub: a row for every sequence in SEQS, as the real tool writes.
+CSV = ("id,residue,frustration_index,frustration_class,surprisal\n"
+       "u7564,M,0.1,1,0.3\n"
+       "u944,M,0.2,1,0.4\n")
+#: What an interrupted run leaves behind: the file exists but is short.
+PARTIAL_CSV = "id,residue,frustration_index,frustration_class,surprisal\nu7564,M,0.1,1,0.3\n"
 
 
 class TestObtainFrustrationCsv(unittest.TestCase):
@@ -71,6 +76,12 @@ class TestObtainFrustrationCsv(unittest.TestCase):
     def test_a_tool_that_writes_nothing_is_an_error_not_a_silent_pass(self):
         with self.assertRaises(PipelineError):
             self.predict(writes=None)
+
+    def test_a_table_missing_sequences_is_an_error_not_a_silent_pass(self):
+        """An interrupted run leaves a real file that is simply short."""
+        with self.assertRaises(PipelineError) as caught:
+            self.predict(writes=PARTIAL_CSV)
+        self.assertIn("u944", str(caught.exception))
 
     def test_extra_arguments_are_passed_through(self):
         self.config.set("external", {"frustraiseq": {

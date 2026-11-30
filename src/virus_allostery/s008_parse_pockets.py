@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 from .errors import PipelineError, ValidationError
-from .external import ExternalRequest, has_dirs, has_files, obtain_results
+from .external import ExternalRequest, covers, obtain_results
 from .stepbase import StepPlan, StepResult, main_for
 from .steps import step_by_number
 from .util import (ensure_dir, get_logger, read_table, require_tool, run_cmd,
@@ -158,10 +158,9 @@ def load_chain_map(path: Path) -> Dict[str, Dict[str, str]]:
 # --------------------------------------------------------------------------
 
 
-def _fpocket_runner(config):
+def _fpocket_runner(config, structures: List[Path]):
     def run_fpocket(input_dir: Path, out_dir: Path) -> None:
         require_tool("fpocket", why="external.fpocket.mode is 'run'")
-        structures = structures_for(input_dir, config)
         extra = [str(a) for a in (config.get("external.fpocket.args", []) or [])]
         for pdb in structures:
             local = out_dir / pdb.name
@@ -179,13 +178,16 @@ def _fpocket_runner(config):
     return run_fpocket
 
 
-def _p2rank_runner(config):
+def _p2rank_runner(config, structures: List[Path]):
     def run_p2rank(input_dir: Path, out_dir: Path) -> None:
         require_tool("prank", why="external.p2rank.mode is 'run'")
-        structures = structures_for(input_dir, config)
         model = str(config.get("pockets.p2rank_model", "alphafold"))
         extra = [str(a) for a in (config.get("external.p2rank.args", []) or [])]
         for pdb in structures:
+            # Skip what a previous attempt finished, as the fpocket loop does:
+            # an interrupted run otherwise pays for every structure again.
+            if (out_dir / f"{pdb.name}_predictions.csv").exists():
+                continue
             run_cmd(["prank", "predict", "-f", str(pdb), "-o", str(out_dir),
                      "-c", model, *extra], logger=log)
     return run_p2rank
@@ -275,6 +277,8 @@ def run(config, paths) -> StepResult:
             f"predicted structures not found at {structures_dir}; run step 007 first"
         )
 
+    structures = structures_for(structures_dir, config)
+
     detectors = list(config.get("pockets.detectors", []))
     outputs: List[Path] = []
     counts: Dict[str, int] = {}
@@ -287,8 +291,9 @@ def run(config, paths) -> StepResult:
             step_dir=step_dir,
             input_dir=structures_dir,
             out_dirname="fpocket_out",
-            is_complete=has_dirs("_out", minimum=1),
-            local_runner=_fpocket_runner(config),
+            is_complete=covers([p.stem for p in structures], ("{id}_out",),
+                               directories=True, label="fpocket result"),
+            local_runner=_fpocket_runner(config, structures),
             job_script_body=(
                 f'# fpocket crashes on a path over ~170 characters, so each\n'
                 f'# structure is given to it by name from its own directory.\n'
@@ -316,8 +321,9 @@ def run(config, paths) -> StepResult:
             step_dir=step_dir,
             input_dir=structures_dir,
             out_dirname="p2rank_out",
-            is_complete=has_files("*_predictions.csv", minimum=1),
-            local_runner=_p2rank_runner(config),
+            is_complete=covers([p.name for p in structures],
+                               ("{id}_predictions.csv",), label="p2rank result"),
+            local_runner=_p2rank_runner(config, structures),
             job_script_body=(
                 f'prank predict -f "{structures_dir}" '
                 f'-o "{step_dir / "p2rank_out"}" '
