@@ -169,7 +169,13 @@ def _fpocket_runner(config):
                 shutil.copy2(pdb, local)
             if (out_dir / f"{local.stem}_out").exists():
                 continue
-            run_cmd(["fpocket", "-f", str(local), *extra], logger=log)
+            # The filename only, from the file's own directory: fpocket crashes
+            # (SIGTRAP) on a path over about 170 characters, which a real results
+            # tree reaches easily -- results/<run>/s008_parse_pockets/fpocket_out/
+            # plus a ColabFold name is already ~110, so a project a little deeper
+            # in the filesystem would fail on every structure. Keeping the
+            # argument short makes it independent of where the project lives.
+            run_cmd(["fpocket", "-f", local.name, *extra], cwd=out_dir, logger=log)
     return run_fpocket
 
 
@@ -284,8 +290,10 @@ def run(config, paths) -> StepResult:
             is_complete=has_dirs("_out", minimum=1),
             local_runner=_fpocket_runner(config),
             job_script_body=(
+                f'# fpocket crashes on a path over ~170 characters, so each\n'
+                f'# structure is given to it by name from its own directory.\n'
                 f'for pdb in "{structures_dir}"/**/*.pdb; do\n'
-                f'    fpocket -f "$pdb"\n'
+                f'    ( cd "$(dirname "$pdb")" && fpocket -f "$(basename "$pdb")" )\n'
                 f'done\n'
             ),
         ))

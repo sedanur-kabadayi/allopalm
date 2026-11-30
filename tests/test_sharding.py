@@ -282,3 +282,33 @@ class TestSelectStructures(unittest.TestCase):
         from virus_allostery.errors import ValidationError
         with self.assertRaises(ValidationError):
             self.select(self.paths("a.pdb"), "best")
+
+
+class TestFpocketInvocation(unittest.TestCase):
+    """fpocket takes SIGTRAP on a path over ~170 characters, so keep it short."""
+
+    def invoke(self):
+        from virus_allostery import s008_parse_pockets as s008
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            inp, out = Path(tmp) / "in", Path(tmp) / "out"
+            inp.mkdir(); out.mkdir()
+            (inp / "ABV64756.2_unrelaxed_rank_001_model_3_seed_000.pdb").write_text("ATOM\n")
+            with mock.patch.object(s008, "require_tool"), \
+                 mock.patch.object(s008, "run_cmd",
+                                   lambda cmd, **kw: calls.append((cmd, kw))):
+                s008._fpocket_runner(FakeConfig())(inp, out)
+        return calls, out
+
+    def test_fpocket_is_given_a_bare_filename_from_its_own_directory(self):
+        calls, _ = self.invoke()
+        (cmd, kw), = calls
+        self.assertEqual(cmd[:2], ["fpocket", "-f"])
+        self.assertEqual(cmd[2], "ABV64756.2_unrelaxed_rank_001_model_3_seed_000.pdb")
+        self.assertNotIn("/", cmd[2], "a long path is what crashes fpocket")
+        self.assertIsNotNone(kw.get("cwd"), "without cwd the bare name resolves nowhere")
+
+    def test_the_argument_stays_short_however_deep_the_project_is(self):
+        calls, _ = self.invoke()
+        (cmd, _kw), = calls
+        self.assertLess(len(cmd[2]), 170)
