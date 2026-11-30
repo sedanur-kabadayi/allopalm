@@ -320,3 +320,34 @@ class TestPrankWrapper(unittest.TestCase):
             stale.symlink_to(real)
             wrapper = prep.link_prank(root, real)
             self.assertFalse(wrapper.is_symlink())
+
+
+class TestGpuFlagsChooseTheMode(unittest.TestCase):
+    """Naming GPUs must actually fold on them, not stop at step 007."""
+
+    def args(self, **kw):
+        ns = cli.build_parser().parse_args(["--config", "x.yaml"])
+        for k, v in kw.items():
+            setattr(ns, k, v)
+        return ns
+
+    def mode(self, **kw):
+        o = cli._overrides(self.args(**kw)) or {}
+        return o.get("external", {}).get("colabfold", {}).get("mode")
+
+    def test_gpus_without_a_host_folds_locally(self):
+        self.assertEqual(self.mode(gpus="0,1"), "run")
+
+    def test_workers_without_a_host_folds_locally(self):
+        self.assertEqual(self.mode(workers=2), "run")
+
+    def test_a_host_still_means_remote(self):
+        self.assertEqual(self.mode(gpu_host="gpubox", gpus="2,3"), "remote")
+
+    def test_neither_flag_leaves_the_config_alone(self):
+        self.assertIsNone(cli._overrides(self.args()))
+
+    def test_the_gpu_list_is_passed_either_way(self):
+        for kw in ({"gpus": "2,3"}, {"gpu_host": "h", "gpus": "2,3"}):
+            o = cli._overrides(self.args(**kw))
+            self.assertEqual(o["external"]["colabfold"]["gpus"], [2, 3])

@@ -139,6 +139,11 @@ def _overrides(args: argparse.Namespace) -> Optional[dict]:
     colabfold: dict = {}
     if args.gpu_host:
         colabfold.update(mode="remote", host=args.gpu_host)
+    elif args.gpus or args.workers:
+        # Naming GPUs without a host means "fold here, on these". Without this
+        # the config's own mode stands, and a scaffolded config says 'submit',
+        # so the run stopped at step 007 instead of using the GPUs it was given.
+        colabfold["mode"] = "run"
     if args.gpus:
         try:
             colabfold["gpus"] = [int(g) for g in str(args.gpus).split(",") if g.strip()]
