@@ -432,21 +432,47 @@ virus-allostery --config config/coronaviridae.yaml --resume
 
 ## Preparing inputs
 
-**PalmDB** (steps 001):
+**Normally none.** `allopalm --family X`, or `--prepare` with an existing
+config, fetches everything and lists each item with its size before downloading
+it. `--prepare-only --dry-run` shows what it would do and touches nothing:
 
-```bash
-mkdir -p data/palmdb && cd data/palmdb
-wget https://s3.amazonaws.com/palm.db/palmdb.current.tar.gz
-tar -xzf palmdb.current.tar.gz
-cat palmcore/*.palmcore.faa > all_palmcore.faa
+```
+missing  serratus_alignment   Serratus alignment for Caliciviridae   would fetch (27 MB)
+missing  palmdb_labels        PalmDB source-to-sOTU table            would fetch (196 MB)
+missing  palmcores            palmcores for the family               would fetch (4.9 GB streamed)
+missing  reference_structure  best-resolved PDB chain of the family  would fetch
+missing  ncbi_sequences       polymerase set from NCBI               would fetch
+missing  tool:prank           P2Rank                                 would fetch (276 MB)
 ```
 
-You also need `label_sotu.tsv` from the same release and a one-per-line list of
-the sOTU ids for your family (`taxon.palmdb_filter.sotu_ids_file`). The
-coronavirus list is every sequence in the Serratus Coronaviridae tree at
-<https://serratus.io/trees>, downloaded as an MSA: 81 records, and the ids and
-the sequences match the list and `sotus.palmprint.faa` exactly. Getting that
-file is still a manual step.
+What it does for each, and what it cannot do:
+
+| input | how it is obtained |
+|---|---|
+| Serratus alignment (the sOTU ids) | `scripts/fetch_serratus_trees.py` — one 27 MB tarball, 97 clades |
+| PalmDB `label_sotu.tsv` | `scripts/fetch_palmdb.py` |
+| the family's palmcores | `scripts/fetch_palmdb.py --palmcores` streams the 4.9 GB release and keeps only what the config needs |
+| reference structure and numbering | derived from the family name (see [Adding a new viral family](#adding-a-new-viral-family)) |
+| NCBI polymerases + MMseqs2 database | `scripts/build_database.py`, genus-sampled when the family is large |
+| partner subunits | `query_chain` reads them from the reference structure; `query_fasta` if you'd rather supply them |
+| P2Rank | downloaded and installed into `./tools` |
+| frustration table | predicted by step 013 (below) |
+| **your NCBI contact address** | **the one thing you supply** — `--email`, `NCBI_EMAIL`, or you are asked in a terminal |
+
+NCBI asks automated clients to identify themselves. The address is used for
+that run only and is never written to the config, the manifest or any file.
+With no terminal (cron, CI) and no address, the run stops rather than guessing.
+
+Everything below is for doing a step by hand, or for checking what was fetched.
+
+### The sOTU ids, and checking them
+
+The ids come from the Serratus per-clade alignment named by
+`taxon.palmdb_filter.serratus_msa`; there is no hand-made list. The coronavirus
+set is every sequence in the Serratus Coronaviridae tree at
+<https://serratus.io/trees> — 81 records, whose ids and sequences match
+`sotus.palmprint.faa` exactly. `taxon.palmdb_filter.sotu_ids_file` still accepts
+a one-per-line list for a clade Serratus has no alignment for.
 
 **Checking the list.** PalmDB's `u_tax.tsv` labels each unique palmprint with
 its phylum through species. It is useful as a *check* on your list and not as a

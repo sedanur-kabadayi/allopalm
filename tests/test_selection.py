@@ -236,3 +236,44 @@ class TestWarnings(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCollapseWarning(unittest.TestCase):
+    """Grouping discards hits that passed; that must not be silent."""
+
+    def warn(self, organisms, max_per_taxid=1):
+        from virus_allostery.selection import SelectionCriteria, select_hits
+        from virus_allostery.search_engine import Hit
+        hits = [Hit(query=f"q{i}", target=f"t{i}", pident=90.0, alnlen=300,
+                    qstart=1, qend=300, tstart=1, tend=300, evalue=1e-40,
+                    bits=500.0, qlen=300, tlen=300,
+                    theader=f"t{i} polymerase [{org}]")
+                for i, org in enumerate(organisms)]
+        criteria = SelectionCriteria(min_identity_pct=0, min_query_coverage_pct=0,
+                                     max_evalue=1.0, max_per_taxid=max_per_taxid,
+                                     min_selected=0)
+        return select_hits(hits, criteria)
+
+    def test_a_family_collapsing_to_one_organism_is_reported(self):
+        result = self.warn(["Influenza A virus"] * 10)
+        joined = " ".join(result.warnings)
+        self.assertIn("of 10 polymerases", joined)
+
+    def test_the_warning_says_they_passed_the_quality_filters(self):
+        self.assertIn("passed every quality filter",
+                      " ".join(self.warn(["Influenza A virus"] * 10).warnings))
+
+    def test_it_names_deduplication_not_the_cap_when_dedupe_did_it(self):
+        """Raising max_per_taxid does nothing if clustering already collapsed them."""
+        joined = " ".join(self.warn(["Influenza A virus"] * 10, max_per_taxid=9).warnings)
+        self.assertIn("clustered as duplicates", joined)
+        self.assertIn("dedupe.by", joined)
+        self.assertNotIn("Raise hit_selection.max_per_taxid", joined)
+
+    def test_a_diverse_family_is_not_warned_about(self):
+        result = self.warn([f"Virus {i}" for i in range(10)])
+        self.assertEqual([w for w in result.warnings if "polymerases" in w], [])
+
+    def test_a_single_query_is_never_warned_about(self):
+        self.assertEqual([w for w in self.warn(["Virus A"]).warnings
+                          if "polymerases" in w], [])

@@ -337,6 +337,8 @@ def select_hits(
     # -- cap per taxid -----------------------------------------------------
     selected = _cap_per_taxid(deduped, criteria, reject)
 
+    _warn_if_collapsed(result, criteria, len(per_query), len(deduped), len(selected))
+
     selected.sort(key=lambda h: (h.query, h.target))
     result.selected = selected
 
@@ -408,6 +410,47 @@ def _dedupe(hits: List[Hit], criteria: SelectionCriteria, result: SelectionResul
                        f"same taxid/organism ({key}) as {representative.target}, "
                        f"kept by '{criteria.keep}'")
     return kept
+
+
+#: a collapse this severe is reported, because it decides how much of the
+#: family reaches the rest of the pipeline
+COLLAPSE_SHARE = 0.5
+
+
+def _warn_if_collapsed(result, criteria: SelectionCriteria, n_queries: int,
+                       n_deduped: int, n_selected: int) -> None:
+    """Warn when grouping, not quality, is what shrank the set.
+
+    Every other filter here rejects a hit on its merits and is already
+    reported. Deduplication and the per-taxid cap instead discard hits that
+    passed, because something else was judged equivalent -- so a family whose
+    records share an organism string loses most of its diversity with no
+    warning. Influenza lost 84 of 98 polymerases this way and reached step 007
+    with six complexes.
+    """
+    if n_queries < 2:
+        return
+    dropped = n_queries - n_selected
+    if dropped < COLLAPSE_SHARE * n_queries:
+        return
+    as_duplicate = n_queries - n_deduped
+    over_cap = n_deduped - n_selected
+    key = "organism" if any("no taxids" in n for n in result.notes) else criteria.dedupe_by
+    # Name the filter that actually did it: raising max_per_taxid does nothing
+    # when deduplication already collapsed the group, which is the usual case.
+    if as_duplicate >= over_cap:
+        remedy = (f"they were clustered as duplicates on '{key}'. Set "
+                  f"hit_selection.dedupe.by to 'identity' to separate strains by "
+                  f"sequence instead of by name")
+    else:
+        remedy = (f"they were cut by max_per_taxid={criteria.max_per_taxid}. Raise "
+                  f"hit_selection.max_per_taxid to keep more per '{key}'")
+    result.warnings.append(
+        f"grouping kept {n_selected} of {n_queries} polymerases "
+        f"({as_duplicate} as duplicates, {over_cap} over the per-taxid cap). "
+        f"They passed every quality filter, so this is how much of the family "
+        f"reaches the rest of the run: {remedy}."
+    )
 
 
 def _cap_per_taxid(hits: List[Hit], criteria: SelectionCriteria, reject) -> List[Hit]:
