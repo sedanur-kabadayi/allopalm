@@ -3,19 +3,19 @@
 ## Usage
 
 ```bash
-# the whole thing, from a family name, folding on four remote GPUs
+# a whole family, folding on another machine's GPUs over SSH
 allopalm --family Flaviviridae --gpu-host my-gpu-box --gpus 2,3,4,5
 
-# fold locally on this machine's GPUs instead
+# the same, folding on this machine's own GPUs
 allopalm --family Flaviviridae --gpus 0,1
 
-# fetch what is missing and stop (add --dry-run to only list it)
+# fetch what is missing, then stop (--dry-run only lists it)
 allopalm --config config/flaviviridae.yaml --prepare-only
 
 # an existing config, fetching what it needs first
 allopalm --config config/coronaviridae.yaml --prepare
 
-# pick up where a previous run stopped, including reattaching to a running GPU job
+# carry on from where a run stopped, reattaching to a GPU job still going
 allopalm --config config/coronaviridae.yaml --resume
 
 # a range of steps; what would run; rerun one step
