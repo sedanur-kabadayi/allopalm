@@ -273,7 +273,8 @@ ranking:
 # frustration
 # --------------------------------------------------------------------------
 frustration:
-  # FrustrAI-Seq per-residue output:
+  # Predicted by step 013 with FrustrAI-Seq and written here, unless the file
+  # already exists -- then it is used as it stands. Columns:
   #   id,residue,frustration_index,frustration_class,surprisal
   # class 0 = highly, 1 = neutral, 2 = minimally frustrated. The mapping is
   # verified against the index distribution on load, not trusted.

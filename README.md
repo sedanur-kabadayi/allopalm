@@ -32,8 +32,8 @@ makes each candidate earn its place four times over:
 | **conserved** | its residues are conserved in the family's own alignment, in the reference polymerase's numbering |
 
 What comes out is a ranked table of residue regions, each with how often it
-lines a pocket, how conserved it is, and — when a [FrustrAI-Seq][frustrai]
-profile is supplied — how energetically frustrated it is, a signature associated
+lines a pocket, how conserved it is, and how energetically frustrated it is —
+predicted from sequence with [FrustrAI-Seq][frustrai] — a signature associated
 with functional and allosteric sites rather than merely structural ones.
 
 Nothing in `src/` branches on a family name. Everything family-specific is one
@@ -228,7 +228,7 @@ Results go to `results/<run_name>/sNNN_<name>/`.
 | 010 | `s010_consensus` | Consensus pockets (fpocket ∩ P2Rank) |
 | 011 | `s011_conserved` | Conserved pocket residues |
 | 012 | `s012_rank_pockets` | Filtering, clustering and ranking of pocket regions |
-| 013 | `s013_frustration` | Frustration × conservation, merged into the ranked pockets |
+| 013 | `s013_frustration` | Predicts per-residue frustration for the palmcores, then frustration × conservation merged into the ranked pockets |
 
 Step 006 is skipped automatically when `complex.partners` is empty.
 
@@ -268,7 +268,7 @@ you would read them:
 | file | what is in it |
 |---|---|
 | `s012_rank_pockets/pocket_region_ranking.csv` | **the result.** One row per candidate pocket region, best first: `rank`, `residue_range`, `n_residues`, `avg_rdrp_pct` and `avg_palm_pct` (how often those residues line a pocket in the full polymerase and in the palmcore), `avg_cons`, `pct_100_cons`, `combined_score`, and the residue numbers and amino acids themselves |
-| `s013_frustration/pocket_region_ranking_frustration.csv` | the same table with frustration merged in — only when a FrustrAI-Seq profile was supplied |
+| `s013_frustration/pocket_region_ranking_frustration.csv` | the same table with frustration merged in |
 | `s013_frustration/s013_hits.csv` | alignment columns that are both conserved and highly frustrated |
 | `s011_conserved/consensus_pocket_residues.csv` | the per-residue evidence behind the ranking: pocket frequency and conservation for every residue, in the reference numbering |
 | `s010_consensus/consensus_pockets.csv` | every pocket both detectors agreed on, per model |
@@ -313,9 +313,9 @@ dynamic coupling to the active site; frustration is used as a published
 
 **Hard stops you may hit.** A family with no polymerase structure in the PDB
 (*Astroviridae*, today) stops with a clear message, because there is no
-numbering frame to read. The FrustrAI-Seq CSV is produced outside this pipeline,
-so step 013 is skipped — with a message — until you supply one, and the step 012
-ranking is then the final answer.
+numbering frame to read. Step 013 predicts its own frustration table, but only
+if FrustrAI-Seq is installed or a GPU host is configured for it; otherwise it is
+skipped — with a message — and the step 012 ranking is the final answer.
 
 ---
 
@@ -345,9 +345,10 @@ ColabFold, fpocket and P2Rank each take a mode:
 
 ```yaml
 external:
-  colabfold: {mode: remote, host: my-gpu-box, gpus: [2, 3]}
-  fpocket:   {mode: run}
-  p2rank:    {mode: run}
+  colabfold:   {mode: remote, host: my-gpu-box, gpus: [2, 3]}
+  fpocket:     {mode: run}
+  p2rank:      {mode: run}
+  frustraiseq: {mode: remote, host: my-gpu-box}
 ```
 
 - **`run`** — invoke it locally; results land under the step directory.
@@ -502,9 +503,25 @@ no terminal (cron, CI) and no address, the script stops rather than guessing.
 **Partner queries** (step 006) — a FASTA of known sequences for each partner,
 one file per `complex.partners[].query_fasta`.
 
-**Frustration** (step 013) — a FrustrAI-Seq per-residue CSV with columns
-`id,residue,frustration_index,frustration_class,surprisal`, where the ids match
-the palmcore sequence ids.
+**Frustration** (step 013) — nothing, normally. Step 013 predicts the table
+itself: it writes the ungapped palmcore alignment rows to a FASTA, runs
+[FrustrAI-Seq][frustrai] over them, and saves the result to `frustration.csv`
+so a later run reuses it instead of paying for the GPU again. Feeding it the
+alignment rows rather than step 001's FASTA is deliberate — those are exactly
+the ids and residues the table is then validated against.
+
+FrustrAI-Seq predicts frustration from sequence alone, needs a GPU and
+downloads a 2.4 GB model on first use, so it usually lives on the same machine
+as ColabFold:
+
+```yaml
+external:
+  frustraiseq: {mode: remote, host: my-gpu-box}   # or mode: run, locally
+```
+
+Supply a table of your own by putting it at `frustration.csv` with columns
+`id,residue,frustration_index,frustration_class,surprisal` and ids matching the
+palmcore sequence ids; an existing file is always used as it stands.
 
 ---
 
@@ -998,7 +1015,7 @@ each one activates as soon as its inputs exist.
 | 1 | step 012 reproduces the seven ranked regions | `consensus_pocket_residues.csv`, `expected_regions.csv` |
 | 1b | the numbering frame on the real reference sequence | the step 002 mapping table |
 | 2 | steps 010→012 end to end | the pocket CSVs, residue mapping, both MSAs |
-| 3 | step 013 and the universal columns | the FrustrAI-Seq CSV |
+| 3 | step 013 and the universal columns | FrustrAI-Seq, or a frustration CSV |
 
 Tiers 1 and 1b are active. Build the fixture with:
 

@@ -304,14 +304,24 @@ def build_tasks(config, paths, *, email=None,
             done=lambda: ssh_reachable(host),
             manual=f"make `ssh {host}` work without a password prompt (a key, set up in ~/.ssh/config)"))
 
-    # -- the one thing that cannot be fetched -----------------------------
+    # -- frustration: predicted by step 013 itself when the tool is there ---
     csv = config.get("frustration.csv", None)
-    if csv:
-        tasks.append(Task(
-            "frustration_csv", "FrustrAI-Seq per-residue CSV for the palmcores",
-            done=lambda: paths.resolve(csv).exists(), optional=True,
-            manual="produced outside this pipeline; without it step 13 is skipped "
-                   "and the step 12 ranking is the result"))
+    if csv and not paths.resolve(csv).exists():
+        if config.tool_mode("frustraiseq") == "run":
+            tool("frustraiseq", "FrustrAI-Seq (per-residue frustration, step 013)")
+            tasks[-1].optional = True
+            tasks[-1].manual = (
+                "pip install from github.com/leuschjanphilipp/FrustrAI-Seq (it needs "
+                "a GPU and downloads a 2.4 GB model), or set "
+                "external.frustraiseq.mode to 'remote' with a GPU host. Without it "
+                "step 013 is skipped and the step 012 ranking is the result")
+        else:
+            tasks.append(Task(
+                "frustration_table", "per-residue frustration, predicted by step 013",
+                done=lambda: False, optional=True,
+                manual=f"will be predicted with FrustrAI-Seq "
+                       f"(external.frustraiseq.mode: {config.tool_mode('frustraiseq')}) "
+                       f"and written to {csv}"))
     return tasks
 
 

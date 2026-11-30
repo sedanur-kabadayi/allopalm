@@ -30,13 +30,15 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 from .errors import PipelineError, ValidationError
+from .external import ExternalRequest, has_files, obtain_results
 from .frustration import (HIGHLY, MINIMALLY, NEUTRAL, FrustrationTable,
                           load_frustration_csv, validate_against_sequences)
 from .msa import Alignment, information_content
 from .reference_resolve import effective_reference
 from .stepbase import StepPlan, StepResult, main_for
 from .steps import step_by_number
-from .util import get_logger, pct, read_table, write_table
+from .util import (FastaRecord, ensure_dir, get_logger, pct, read_table,
+                   require_tool, run_cmd, write_fasta, write_table)
 
 SPEC = step_by_number(13)
 log = get_logger(SPEC.module)
@@ -45,6 +47,12 @@ IN_PALM_MSA = "palmcore_msa.fasta"
 IN_RESIDUE_MAP = "residue_mapping.csv"
 IN_CONSERVED = "consensus_pocket_residues.csv"
 IN_RANKING = "pocket_region_ranking.csv"
+
+IN_PALMCORE_SEQS = "palmcore_msa.fasta"
+#: where frustraiseq's input and output live under the step directory
+FRUSTRAI_INPUT = "frustraiseq_input"
+FRUSTRAI_RESULTS = "frustraiseq_out"
+FRUSTRAI_CSV = "frustration.csv"
 
 OUT_COLUMNS = "s013_columns.csv"
 OUT_HITS = "s013_hits.csv"
@@ -233,13 +241,80 @@ def annotate_regions(regions: List[Dict], by_resnum: Dict[int, Dict],
     return annotated
 
 
+def _frustraiseq_args(config) -> List[str]:
+    return [str(a) for a in (config.get("external.frustraiseq.args", []) or [])]
+
+
+def _frustraiseq_runner(config):
+    def run_frustraiseq(input_dir: Path, out_dir: Path) -> None:
+        require_tool("frustraiseq", why="external.frustraiseq.mode is 'run'")
+        fasta = input_dir / "palmcore.faa"
+        run_cmd(["frustraiseq", "predict", "-i", str(fasta),
+                 "-o", str(out_dir / FRUSTRAI_CSV), *_frustraiseq_args(config)],
+                logger=log)
+    return run_frustraiseq
+
+
+def obtain_frustration_csv(config, paths, step_dir: Path,
+                           sequences: Dict[str, str]) -> Path:
+    """The per-residue frustration table, predicted from the palmcore sequences.
+
+    The sequences handed to FrustrAI-Seq are the *ungapped palmcore alignment*
+    rows, so the ids and residues it returns are by construction the ones
+    :func:`validate_against_sequences` is about to check -- feeding it step 001's
+    FASTA instead would include palmcores that never reached the alignment.
+
+    The result is copied to ``frustration.csv`` so a later run reuses it rather
+    than paying for the GPU again.
+    """
+    configured = paths.resolve(config.require("frustration.csv"))
+    if configured.exists():
+        return configured
+
+    input_dir = ensure_dir(step_dir / FRUSTRAI_INPUT)
+    write_fasta(input_dir / "palmcore.faa",
+                [FastaRecord(id=i, seq=s) for i, s in sorted(sequences.items())])
+    log.info("no frustration table at %s; predicting one for %d palmcore(s) "
+             "with FrustrAI-Seq", paths.rel(configured), len(sequences))
+
+    results_dir = obtain_results(config, paths, ExternalRequest(
+        tool="frustraiseq",
+        step=SPEC.number,
+        step_dir=step_dir,
+        input_dir=input_dir,
+        out_dirname=FRUSTRAI_RESULTS,
+        is_complete=has_files("*.csv", minimum=1),
+        local_runner=_frustraiseq_runner(config),
+        job_script_body=(
+            f"frustraiseq predict -i {input_dir}/palmcore.faa "
+            f"-o {step_dir / FRUSTRAI_RESULTS}/{FRUSTRAI_CSV} --accelerator cuda\n"),
+        remote_body=("frustraiseq predict -i {inputs}/palmcore.faa "
+                     "-o {results}/" + FRUSTRAI_CSV + " --accelerator cuda "
+                     + " ".join(_frustraiseq_args(config)) + "\n"),
+        instructions=[
+            "FrustrAI-Seq predicts per-residue frustration from sequence alone "
+            "(no structure): https://github.com/leuschjanphilipp/FrustrAI-Seq",
+        ],
+    ))
+
+    produced = Path(results_dir) / FRUSTRAI_CSV
+    if not produced.exists():
+        found = sorted(Path(results_dir).rglob("*.csv"))
+        if not found:
+            raise PipelineError(f"FrustrAI-Seq wrote no CSV under {results_dir}")
+        produced = found[0]
+    ensure_dir(configured.parent)
+    configured.write_bytes(produced.read_bytes())
+    log.info("frustration table written to %s", paths.rel(configured))
+    return configured
+
+
 def run(config, paths) -> StepResult:
     step_dir = paths.step_dir(SPEC.number)
     msa_path = paths.step_dir(9, create=False) / IN_PALM_MSA
     residue_map_path = paths.step_dir(9, create=False) / IN_RESIDUE_MAP
     conserved_path = paths.step_dir(11, create=False) / IN_CONSERVED
     ranking_path = paths.step_dir(12, create=False) / IN_RANKING
-    frustration_path = paths.resolve(config.require("frustration.csv"))
 
     for path in (msa_path, residue_map_path, conserved_path, ranking_path):
         if not path.exists():
@@ -249,6 +324,9 @@ def run(config, paths) -> StepResult:
     log.info("palmcore alignment: %d sequences x %d columns",
              len(alignment), alignment.ncols)
 
+    ungapped = {seq_id: alignment.ungapped(seq_id) for seq_id in alignment.ids}
+    frustration_path = obtain_frustration_csv(config, paths, step_dir, ungapped)
+
     direction = str(config.get("frustration.index_direction",
                                "lower_is_more_frustrated"))
     table = load_frustration_csv(
@@ -256,7 +334,6 @@ def run(config, paths) -> StepResult:
         lower_is_more_frustrated=(direction == "lower_is_more_frustrated"),
     )
 
-    ungapped = {seq_id: alignment.ungapped(seq_id) for seq_id in alignment.ids}
     validate_against_sequences(table, ungapped)
 
     position_maps = {seq_id: alignment.column_to_position(seq_id)

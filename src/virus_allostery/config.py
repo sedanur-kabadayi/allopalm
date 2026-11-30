@@ -452,7 +452,7 @@ def validate(config: Config) -> None:
                  "ColabFold model of each sequence) or 'all'")
 
     # -- external tool boundary -------------------------------------------
-    for tool in ("colabfold", "fpocket", "p2rank"):
+    for tool in ("colabfold", "fpocket", "p2rank", "frustraiseq"):
         mode = g(f"external.{tool}.mode", "run")
         if mode not in VALID_MODES:
             e.append(f"external.{tool}.mode {mode!r} must be one of {sorted(VALID_MODES)}")

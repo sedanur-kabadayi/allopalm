@@ -99,11 +99,18 @@ def should_skip(spec: StepSpec, config, paths=None) -> Optional[str]:
             return ("config declares no partners; this step only feeds "
                     "partner retrieval (step 006)")
     if spec.skip_when == "no_frustration_csv" and paths is not None:
+        import shutil
         configured = config.get("frustration.csv", None)
         if config.get("frustration.required", False):
-            return None                     # run it, and fail loudly if the file is missing
-        if not configured or not paths.resolve(configured).exists():
-            return ("no FrustrAI-Seq CSV" + (f" at {configured}" if configured else "")
-                    + ": the ranking from step 012 is final. Add the CSV (and "
-                      "re-run with --from 13) to merge frustration into it.")
+            return None                     # run it, and fail loudly if nothing is there
+        if configured and paths.resolve(configured).exists():
+            return None                     # a table is already on disk
+        mode = config.tool_mode("frustraiseq")
+        if mode != "run" or shutil.which("frustraiseq"):
+            return None                     # step 013 can predict one itself
+        return ("no frustration table" + (f" at {configured}" if configured else "")
+                + " and frustraiseq is not installed, so none can be predicted: "
+                  "the ranking from step 012 is final. Install FrustrAI-Seq, or "
+                  "set external.frustraiseq.mode to 'remote' with a GPU host, "
+                  "then re-run with --from 13.")
     return None

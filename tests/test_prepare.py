@@ -134,13 +134,14 @@ class TestPrepare(unittest.TestCase):
         self.assertEqual(len(report.blocked), 1)
         self.assertEqual(report.rows[-1]["name"], "serratus_alignment")
 
-    def test_the_frustration_csv_is_reported_but_never_blocks(self):
+    def test_a_missing_frustration_table_is_reported_but_never_blocks(self):
+        """Step 013 can predict it; either way it must not stop the run."""
         runner = fake_runner(self.root, self.config, [])
         report = prep.prepare(self.config, self.paths, email="a@b.org", runner=runner)
-        row = next(r for r in report.rows if r["name"] == "frustration_csv")
-        self.assertEqual((row["status"], row["optional"]), (prep.MANUAL, True))
+        row = next(r for r in report.rows
+                   if r["name"] in ("tool:frustraiseq", "frustration_table"))
+        self.assertTrue(row["optional"])
         self.assertEqual(report.blocked, [])
-        self.assertIn("step 13 is skipped", row["note"])
 
 
 class TestTools(unittest.TestCase):
@@ -223,15 +224,35 @@ class TestInstallP2Rank(unittest.TestCase):
 
 
 class TestStepThirteenIsOptional(unittest.TestCase):
-    def test_it_is_skipped_without_its_csv_and_runs_with_it(self):
+    def test_it_is_skipped_only_when_no_table_can_be_had(self):
         tmp, root, config, paths = project()
         self.addCleanup(tmp.cleanup)
         spec = step_by_number(13)
-        self.assertIn("no FrustrAI-Seq CSV", should_skip(spec, config, paths))
+        with mock.patch("shutil.which", return_value=None):
+            reason = should_skip(spec, config, paths)
+        self.assertIn("frustraiseq is not installed", reason)
+
+    def test_an_existing_table_means_it_runs(self):
+        tmp, root, config, paths = project()
+        self.addCleanup(tmp.cleanup)
         csv = root / config.get("frustration.csv")
         csv.parent.mkdir(parents=True, exist_ok=True)
         csv.write_text("id\n")
-        self.assertIsNone(should_skip(spec, config, paths))
+        with mock.patch("shutil.which", return_value=None):
+            self.assertIsNone(should_skip(step_by_number(13), config, paths))
+
+    def test_an_installed_frustraiseq_means_it_runs_and_predicts_one(self):
+        tmp, root, config, paths = project()
+        self.addCleanup(tmp.cleanup)
+        with mock.patch("shutil.which", return_value="/usr/bin/frustraiseq"):
+            self.assertIsNone(should_skip(step_by_number(13), config, paths))
+
+    def test_a_remote_gpu_also_means_it_runs(self):
+        tmp, root, config, paths = project(
+            external={"frustraiseq": {"mode": "remote", "host": "gpubox"}})
+        self.addCleanup(tmp.cleanup)
+        with mock.patch("shutil.which", return_value=None):
+            self.assertIsNone(should_skip(step_by_number(13), config, paths))
 
     def test_required_means_it_runs_and_fails_loudly(self):
         tmp, root, config, paths = project(frustration={"required": True})
