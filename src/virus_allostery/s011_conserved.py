@@ -117,6 +117,27 @@ def pocket_residue_counts(rows: List[Dict], model_set: str) -> "tuple[Counter, S
     return counts, set(per_model)
 
 
+def core_chain(paths, model_set: str = "complex", default: str = "A") -> str:
+    """The chain letter the polymerase occupies, from step 007's chain map.
+
+    This used to be a hard-coded ``D``, which was the chain nsp12 happened to
+    get in the four-chain coronavirus complex. A monomeric family's polymerase
+    is chain A, so every residue label in the output named a chain that did not
+    exist in the model.
+    """
+    chainmap_path = paths.step_dir(7, create=False) / "chain_map.tsv"
+    if chainmap_path.exists():
+        chains = {row.get("core_chain") for row in read_table(chainmap_path)
+                  if row.get("model_set") == model_set and row.get("core_chain")}
+        if len(chains) == 1:
+            return chains.pop()
+        if chains:
+            log.warning("the %s models do not agree on which chain the polymerase "
+                        "is (%s); labelling residues with %r",
+                        model_set, ", ".join(sorted(chains)), default)
+    return default
+
+
 def _structure_totals(config, paths, model_set: str, covering: int) -> int:
     """Denominator for the pocket-frequency percentages."""
     mode = str(config.get("conservation.coverage_denominator", "fixed"))
@@ -227,6 +248,7 @@ def run(config, paths) -> StepResult:
     rdrp_resnum_to_column = rdrp_alignment.resnum_to_column(reference.id, frame)
     palm_position_to_column = palm_alignment.position_to_column(palm_reference_id)
 
+    chain = core_chain(paths)
     results: List[Dict] = []
     for resnum in sorted(common):
         column = rdrp_resnum_to_column.get(resnum)
@@ -247,7 +269,7 @@ def run(config, paths) -> StepResult:
             palm_conservation, palm_coverage = 0.0, 0
 
         results.append({
-            "rdrp_residue": f"D_{resnum}",
+            "rdrp_residue": f"{chain}_{resnum}",
             "resnum": resnum,
             "amino_acid": amino_acid,
             "rdrp_pocket_freq": rdrp_counts[resnum],

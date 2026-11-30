@@ -155,8 +155,23 @@ def cluster_residues(rows: List[Dict], max_gap: int) -> List[List[Dict]]:
     return clusters
 
 
+def residue_chain(rows: List[Dict], default: str = "A") -> str:
+    """The chain letter step 011 used in its residue labels.
+
+    Hard-coding ``D`` here named the chain nsp12 occupies in the coronavirus
+    complex; a monomeric family's polymerase is chain A, and the range in the
+    output then disagreed with the residue list beside it.
+    """
+    for row in rows:
+        label = str(row.get("rdrp_residue", ""))
+        if "_" in label:
+            return label.rsplit("_", 1)[0]
+    return default
+
+
 def score_cluster(cluster: List[Dict], weights: Dict[str, float]) -> Dict:
     resnums = [_resnum(r) for r in cluster]
+    chain = residue_chain(cluster)
     values = {
         "avg_rdrp": _mean([float(r["rdrp_pocket_pct"]) for r in cluster]),
         "avg_palm": _mean([float(r["palmcore_pocket_pct"]) for r in cluster]),
@@ -168,7 +183,7 @@ def score_cluster(cluster: List[Dict], weights: Dict[str, float]) -> Dict:
     fully_conserved = sum(1 for r in cluster
                           if float(r["avg_seq_conservation"]) == 100)
     return {
-        "residue_range": f"D_{min(resnums)}-D_{max(resnums)}",
+        "residue_range": f"{chain}_{min(resnums)}-{chain}_{max(resnums)}",
         "n_residues": len(cluster),
         "avg_rdrp_pct": round(values["avg_rdrp"], 1),
         "avg_palm_pct": round(values["avg_palm"], 1),

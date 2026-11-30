@@ -312,3 +312,78 @@ class TestFpocketInvocation(unittest.TestCase):
         calls, _ = self.invoke()
         (cmd, _kw), = calls
         self.assertLess(len(cmd[2]), 170)
+
+
+class TestCoreChainLabel(unittest.TestCase):
+    """Residue labels must name the chain the polymerase is actually on."""
+
+    class Paths:
+        def __init__(self, root):
+            self.root = Path(root)
+
+        def step_dir(self, n, create=True):
+            d = self.root / f"s{n:03d}"
+            if create:
+                d.mkdir(parents=True, exist_ok=True)
+            return d
+
+    def chain_map(self, rows):
+        from virus_allostery.s011_conserved import core_chain
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        paths = self.Paths(tmp.name)
+        d = paths.step_dir(7)
+        header = "model_set\tmodel_id\tn_chains\tchain_order\tcore_chain\n"
+        body = "".join(f"{s}\t{i}\t1\tA=core\t{c}\n" for s, i, c in rows)
+        (d / "chain_map.tsv").write_text(header + body)
+        return core_chain(paths)
+
+    def test_a_monomeric_family_is_chain_a(self):
+        self.assertEqual(self.chain_map([("complex", "ABV64756.2", "A"),
+                                         ("palmcore", "u7564", "A")]), "A")
+
+    def test_a_four_chain_coronavirus_complex_is_chain_d(self):
+        self.assertEqual(self.chain_map([("complex", "YP_009725307.1", "D")]), "D")
+
+    def test_the_palmcore_rows_do_not_decide_the_polymerase_chain(self):
+        self.assertEqual(self.chain_map([("complex", "x", "D"),
+                                         ("palmcore", "u1", "A")]), "D")
+
+    def test_a_missing_chain_map_falls_back_to_a(self):
+        from virus_allostery.s011_conserved import core_chain
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(core_chain(self.Paths(tmp)), "A")
+
+    def test_disagreeing_models_warn_rather_than_guess(self):
+        with self.assertLogs("virus_allostery.s011_conserved", "WARNING"):
+            self.assertEqual(self.chain_map([("complex", "a", "A"),
+                                             ("complex", "b", "D")]), "A")
+
+
+class TestResidueRangeChain(unittest.TestCase):
+    """The range and the residue list beside it must name the same chain."""
+
+    def range_for(self, labels):
+        from virus_allostery.s012_rank_pockets import score_cluster
+        cluster = [{"rdrp_residue": l, "resnum": l.rsplit("_", 1)[1], "amino_acid": "A",
+                    "rdrp_pocket_pct": "40", "palmcore_pocket_pct": "20",
+                    "avg_seq_conservation": "95"} for l in labels]
+        return score_cluster(cluster, {"avg_rdrp": 1, "avg_palm": 2, "avg_cons": 1})
+
+    def test_a_monomeric_family_reports_chain_a(self):
+        out = self.range_for(["A_165", "A_166", "A_168"])
+        self.assertEqual(out["residue_range"], "A_165-A_168")
+
+    def test_a_coronavirus_complex_still_reports_chain_d(self):
+        out = self.range_for(["D_676", "D_690"])
+        self.assertEqual(out["residue_range"], "D_676-D_690")
+
+    def test_the_range_matches_the_residue_list(self):
+        from virus_allostery.s012_rank_pockets import score_cluster
+        labels = ["A_113", "A_127"]
+        cluster = [{"rdrp_residue": l, "resnum": l.rsplit("_", 1)[1], "amino_acid": "A",
+                    "rdrp_pocket_pct": "40", "palmcore_pocket_pct": "20",
+                    "avg_seq_conservation": "95"} for l in labels]
+        out = score_cluster(cluster, {"avg_rdrp": 1, "avg_palm": 2, "avg_cons": 1})
+        self.assertEqual(out["residue_range"].split("-")[0].split("_")[0],
+                         out["residues"].split()[0].split("_")[0])
