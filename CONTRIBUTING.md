@@ -27,7 +27,7 @@ needs the internet is a test that fails in CI and on a plane.
 ## Adding a viral family
 
 You do not need to change any code: see
-[Adding a new viral family](README.md#adding-a-new-viral-family). If a family
+[Adding a viral family](docs/adding-a-family.md). If a family
 needs a preset that is not in the table yet, add it there with its provenance
 line.
 
