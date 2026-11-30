@@ -43,12 +43,23 @@ YAML file, and for the 23 families in the preset table that file writes itself.
 
 ## Quickstart
 
+**Install it on the machine you work from** — your laptop or workstation — not
+on the GPU machine. The GPU machine needs only `colabfold_batch`, and `allopalm`
+reaches it over SSH.
+
 ```bash
 git clone https://github.com/sedanur-kabadayi/allopalm && cd allopalm
-conda env create -f environment.yml && conda activate allopalm
+conda env create -f environment.yml     # creates the env named `allopalm`
+conda activate allopalm
+pip install -e .                        # gives you the `allopalm` command
 
 allopalm --family Caliciviridae --gpu-host my-gpu-box --gpus 2,3,4,5
 ```
+
+Both commands must be run **inside the clone**: `environment.yml` lives in the
+repository, so `conda env create -f environment.yml` from your home directory
+fails with `EnvironmentFileNotFound`. Without `pip install -e .` there is no
+`allopalm` command; `python run_pipeline.py` works from the clone either way.
 
 That one command:
 
