@@ -188,6 +188,13 @@ def write_shards(out_dir: Path, records_by_set: Dict[str, List[FastaRecord]],
     at about the same time.
     """
     shard_dir = ensure_dir(out_dir / SHARD_DIR)
+    # A previous run with more workers left higher-numbered shards here, and
+    # the resume path globs this directory.  Leaving them behind means their
+    # records are read a second time and two GPUs fold the same structure:
+    # --workers 2 after --workers 4 gave both workers the same three
+    # complexes.  Writing a new split replaces the old one entirely.
+    for stale in shard_dir.glob("*.fasta"):
+        stale.unlink()
     written: List[Path] = []
     for name, shards in balanced_shards_by_set(records_by_set, workers).items():
         for index, shard in enumerate(shards):
@@ -256,9 +263,19 @@ def _remaining_jobs(input_dir: Path, out_dir: Path, workers: int,
     """
     done = finished_predictions(out_dir)
     by_set: Dict[str, List[FastaRecord]] = {}
+    seen: Dict[str, set] = {}
     for shard in sorted((input_dir / SHARD_DIR).glob("*.fasta")):
         model_set = shard.name.split(".", 1)[0]
-        by_set.setdefault(model_set, []).extend(read_fasta(shard))
+        records = by_set.setdefault(model_set, [])
+        already = seen.setdefault(model_set, set())
+        for record in read_fasta(shard):
+            # Each record belongs to exactly one shard, so a repeat means the
+            # directory holds shards from two different splits.  Folding it
+            # twice costs a GPU hour and gains nothing.
+            if record.id in already:
+                continue
+            already.add(record.id)
+            records.append(record)
 
     total = sum(len(records) for records in by_set.values())
     remaining = {name: [r for r in records if r.id not in done]
@@ -266,6 +283,8 @@ def _remaining_jobs(input_dir: Path, out_dir: Path, workers: int,
     skipped = total - sum(len(records) for records in remaining.values())
 
     todo_dir = ensure_dir(input_dir / SHARD_DIR / TODO_DIR)
+    for stale in todo_dir.glob("*.fasta"):
+        stale.unlink()
     jobs: List["tuple[Path, Path, Optional[int]]"] = []
     for name, shards in balanced_shards_by_set(remaining, workers).items():
         for index, shard_records in enumerate(shards):

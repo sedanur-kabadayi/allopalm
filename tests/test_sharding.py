@@ -124,7 +124,9 @@ class TestLocalParallelRunner(unittest.TestCase):
             (inp / s007.SHARD_DIR).mkdir(parents=True)
             for name in ("complex", "palmcore"):
                 for i in range(2):
-                    (inp / s007.SHARD_DIR / f"{name}.{i:02d}.fasta").write_text(">a\nMKV\n")
+                    # distinct ids: one record cannot belong to two shards
+                    (inp / s007.SHARD_DIR / f"{name}.{i:02d}.fasta").write_text(
+                        f">{name}{i}\nMKV\n")
             with mock.patch.object(s007, "require_tool"), \
                  mock.patch.object(s007, "_run_colabfold_jobs", fake):
                 s007._colabfold_runner(config, None)(inp, out)
@@ -580,6 +582,81 @@ class TestResumeRebalances(unittest.TestCase):
                 self.assertEqual(gpu, [5, 6, 7, 8][index])
                 self.assertEqual(target.name, f"{index:02d}")
                 self.assertEqual(target.parent.name, fasta.stem.split(".")[0])
+
+
+
+class TestWorkerCountChange(unittest.TestCase):
+    """Re-running with fewer workers must not fold anything twice.
+
+    ``write_shards`` names a shard after the worker that folds it, so a run
+    with four workers leaves ``complex.02`` and ``complex.03`` behind when the
+    next one asks for two.  ``_remaining_jobs`` globs the whole directory, so
+    those records were read a second time: --workers 2 after --workers 4 gave
+    both workers the same three complexes to fold.
+    """
+
+    SETS = {
+        "complex": [FastaRecord(id=f"c{i}", seq="A" * 2232) for i in range(5)],
+        "palmcore": [FastaRecord(id=f"p{i}", seq="A" * 380) for i in range(40)],
+    }
+
+    def shard_dir(self, tmp):
+        return Path(tmp) / "in" / s007.SHARD_DIR
+
+    def test_a_smaller_split_replaces_the_larger_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s007.write_shards(Path(tmp) / "in", self.SETS, 4)
+            self.assertEqual(
+                sorted(p.name for p in self.shard_dir(tmp).glob("complex.*.fasta")),
+                ["complex.00.fasta", "complex.01.fasta",
+                 "complex.02.fasta", "complex.03.fasta"])
+            s007.write_shards(Path(tmp) / "in", self.SETS, 2)
+            self.assertEqual(
+                sorted(p.name for p in self.shard_dir(tmp).glob("complex.*.fasta")),
+                ["complex.00.fasta", "complex.01.fasta"],
+                "shards 02 and 03 are from the old split and must not survive")
+
+    def test_every_record_is_still_present_after_the_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s007.write_shards(Path(tmp) / "in", self.SETS, 4)
+            s007.write_shards(Path(tmp) / "in", self.SETS, 2)
+            ids = [r.id for f in sorted(self.shard_dir(tmp).glob("*.fasta"))
+                   for r in read_fasta(f)]
+            self.assertEqual(len(ids), 45)
+            self.assertEqual(len(set(ids)), 45)
+
+    def test_a_stale_shard_does_not_make_a_record_fold_twice(self):
+        """Belt and braces: a leftover from any other source is ignored too."""
+        with tempfile.TemporaryDirectory() as tmp:
+            s007.write_shards(Path(tmp) / "in", self.SETS, 2)
+            # put a shard from an older, wider split back by hand
+            from virus_allostery.util import write_fasta
+            write_fasta(self.shard_dir(tmp) / "complex.03.fasta",
+                        self.SETS["complex"][:3])
+            out = Path(tmp) / "out"
+            out.mkdir()
+            jobs, skipped = s007._remaining_jobs(Path(tmp) / "in", out, 2, [0, 1])
+            folded = [r.id for f, _, _ in jobs for r in read_fasta(f)]
+            self.assertEqual(skipped, 0)
+            self.assertEqual(sorted(folded), sorted({r.id for r in self.SETS["complex"]}
+                                                    | {r.id for r in self.SETS["palmcore"]}))
+            self.assertEqual(len(folded), len(set(folded)), "nothing folded twice")
+
+    def test_todo_shards_from_the_previous_run_are_cleared(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s007.write_shards(Path(tmp) / "in", self.SETS, 4)
+            out = Path(tmp) / "out"
+            out.mkdir()
+            s007._remaining_jobs(Path(tmp) / "in", out, 4, [0, 1, 2, 3])
+            todo = self.shard_dir(tmp) / s007.TODO_DIR
+            self.assertEqual(len(list(todo.glob("complex.*.fasta"))), 4)
+            for ident in (r.id for r in self.SETS["complex"][:4]):
+                (out / f"{ident}.done.txt").touch()
+            s007._remaining_jobs(Path(tmp) / "in", out, 1, [0])
+            self.assertEqual(
+                sorted(p.name for p in todo.glob("complex.*.fasta")),
+                ["complex.00.fasta"],
+                "todo shards from the four-worker pass must not survive")
 
 
 class TestDetectorCompleteness(unittest.TestCase):
