@@ -18,7 +18,10 @@ Here the partners come from ``complex.partners`` and the pairing rule from
     partners sit on different accessions from the catalytic subunit
     (*Orthomyxoviridae*: PA and PB2 are separate segments from PB1).  Each
     partner is searched against the same database as the core, and hits are
-    paired back by organism, strain and taxid.
+    paired back by organism, strain and taxid -- the *core's own*, from s002,
+    never that of the record s005 matched it to.  The two are different
+    viruses whenever the match merely cleared ``min_identity_pct``, and
+    pairing on the latter silently assembles chimeras.
 
 The old code took the aligned region as ``aligned[0][0][0]`` to
 ``aligned[0][-1][-1]``, which spans from the first aligned block to the last
@@ -36,7 +39,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from .errors import PipelineError, ValidationError
 from .search_engine import HIT_COLUMNS, Hit, SearchSpec, hits_from_tsv, run_search
@@ -55,6 +58,17 @@ OUT_TABLE = "partner_sequences.tsv"
 OUT_FASTA = "partners.faa"
 OUT_LOG = "s006_partner_log.tsv"
 LOG_FIELDS = ["partner", "core_id", "issue"]
+
+#: s002's table, which records what each core actually is.
+IN_MAPPING = "palmcore_rdrp_mapping.csv"
+
+#: Above this identity the record s005 matched is the same virus as the core,
+#: so its organism may stand in when the core's own is blank.  Below it the
+#: record is merely a relative: a *Bourbon virus* polymerase matched an
+#: influenza A PB1 at 30.1%, inherited the label ``Influenza A virus
+#: (A/pheasant/Hong Kong/NT261/00(H6N1))``, and was then given that strain's
+#: real PA and PB2 -- a heterotrimer that does not exist.
+SAME_VIRUS_PIDENT = 95.0
 
 TABLE_FIELDS = [
     "core_id", "partner", "copies", "source_accession", "organism",
@@ -115,6 +129,7 @@ def plan(config, paths) -> StepPlan:
     inputs: List[Path] = [
         paths.step_dir(5, create=False) / IN_SELECTED,
         paths.step_dir(5, create=False) / IN_SOURCES,
+        paths.step_dir(2, create=False) / IN_MAPPING,
     ]
     for partner in partners:
         if partner.get("query_fasta"):
@@ -166,6 +181,63 @@ def pairing_keys(organism: str, taxid: Optional[str], fields: Sequence[str]) -> 
     return keys
 
 
+def core_organisms(paths) -> Dict[str, str]:
+    """What each core virus is, taken from s002's mapping.
+
+    An s005 row describes the record that *matched* the core, not the core
+    itself, and the two are routinely different viruses -- the match only has
+    to clear ``hit_selection.min_identity_pct``.  Pairing on the matched
+    record's organism is how a thogotovirus polymerase came to be modelled
+    with influenza A PA and PB2.
+    """
+    path = paths.step_dir(2, create=False) / IN_MAPPING
+    if not path.exists():
+        log.warning("%s is missing; falling back to the organism of whatever "
+                    "record each core matched, which may be another virus", path)
+        return {}
+    found: Dict[str, str] = {}
+    for row in read_table(path):
+        accession = (row.get("matched_id") or "").strip()
+        organism = (row.get("organism") or "").strip()
+        if accession and organism:
+            found.setdefault(accession, organism)
+    return found
+
+
+def resolve_core_organism(core_id: str, row: Dict, known: Dict[str, str]
+                          ) -> Tuple[str, Optional[str], Optional[str]]:
+    """``(organism, taxid, note)`` for one core.
+
+    The taxid on an s005 row belongs to the matched record, so it is the
+    core's own only when that record *is* the core.  ``note`` is set when the
+    core was matched across species, which is worth saying out loud even
+    though pairing no longer acts on it.
+    """
+    matched = (row.get("organism") or "").strip()
+    try:
+        pident = float(row.get("pident") or 0.0)
+    except (TypeError, ValueError):
+        pident = 0.0
+    same_record = row.get("target") == core_id
+    same_virus = same_record or pident >= SAME_VIRUS_PIDENT
+    taxid = (row.get("taxid") or None) if same_record else None
+
+    organism = known.get(core_id, "")
+    if organism:
+        note = None
+        if matched and matched != organism and not same_virus:
+            note = (f"is {organism} but matched {row.get('target')} "
+                    f"({matched}) at {pident:.1f}% identity; partners are "
+                    f"searched for the former, not the latter")
+        return organism, taxid, note
+    if same_virus and matched:
+        return matched, taxid, None
+    return "", None, (
+        f"has no organism in s002, and the record it matched "
+        f"({row.get('target')}, {pident:.1f}% identity) is too distant to "
+        f"stand in for it; it cannot be paired")
+
+
 def run(config, paths) -> StepResult:
     partners = config.partners
     if not partners:
@@ -197,11 +269,22 @@ def run(config, paths) -> StepResult:
         core_rows[row["query"]] = row
         core_of_source[row["target"]] = row["query"]
 
+    known_organisms = core_organisms(paths)
+    identities: Dict[str, Tuple[str, Optional[str]]] = {}
+    relabelled: List[Dict] = []
+    for core_id, row in core_rows.items():
+        organism, taxid, note = resolve_core_organism(
+            core_id, row, known_organisms)
+        identities[core_id] = (organism, taxid)
+        if note:
+            relabelled.append({"partner": "*", "core_id": core_id, "issue": note})
+            log.warning("core %s %s", core_id, note)
+
     rows: List[Dict] = []
     fasta_records: List[FastaRecord] = []
     counts: Dict[str, int] = {}
     unpaired_total = 0
-    log_rows: List[Dict] = []
+    log_rows: List[Dict] = list(relabelled)
 
     for partner in partners:
         name = partner["name"]
@@ -230,7 +313,8 @@ def run(config, paths) -> StepResult:
                 hits, core_of_source, source_seqs, partner, name
             )
         else:
-            paired, unpaired = _pair_segmented(hits, core_rows, partner, name)
+            paired, unpaired = _pair_segmented(hits, core_rows, identities,
+                                               partner, name)
 
         unpaired_total += len(unpaired)
         log_rows.extend({"partner": name, "core_id": "", "issue": reason}
@@ -383,8 +467,13 @@ def _pair_same_polyprotein(hits: Sequence[Hit], core_of_source: Dict[str, str],
 
 
 def _pair_segmented(hits: Sequence[Hit], core_rows: Dict[str, Dict],
+                    identities: Dict[str, Tuple[str, Optional[str]]],
                     partner: Dict, name: str):
-    """Partners live on their own accessions; pair by organism/strain/taxid."""
+    """Partners live on their own accessions; pair by organism/strain/taxid.
+
+    Keyed on what the *core* is, from :func:`resolve_core_organism`, never on
+    the record s005 matched it to.
+    """
     fields = partner.get("pair_by", ["organism", "strain", "taxid"])
 
     index: Dict[str, List[Hit]] = defaultdict(list)
@@ -398,8 +487,9 @@ def _pair_segmented(hits: Sequence[Hit], core_rows: Dict[str, Dict],
 
     paired: Dict[str, Dict] = {}
     problems: List[str] = []
-    for core_id, row in core_rows.items():
-        keys = pairing_keys(row.get("organism", ""), row.get("taxid") or None, fields)
+    for core_id in core_rows:
+        organism, taxid = identities.get(core_id, ("", None))
+        keys = pairing_keys(organism, taxid, fields)
         candidates: List[Hit] = []
         matched_key = None
         for key in keys:
@@ -410,7 +500,7 @@ def _pair_segmented(hits: Sequence[Hit], core_rows: Dict[str, Dict],
         if not candidates:
             problems.append(
                 f"{core_id}: no {name} hit pairs with "
-                f"{row.get('organism') or 'unknown organism'} using {list(fields)}"
+                f"{organism or 'unknown organism'} using {list(fields)}"
             )
             continue
         best = pick_representative(candidates, partner.get("keep", "best_evalue"))
