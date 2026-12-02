@@ -9,7 +9,9 @@
 #            measured from that family's own palmprints in the Serratus
 #            2021-07-01 alignment (the `provenance` line records the call and
 #            the sample size). serratus_clade and n_sotus come from the same
-#            tarball.
+#            tarball. One exception: Cystoviridae is set from UniProt instead,
+#            because the palmprint ballot there was weak and disagreed with the
+#            only cystovirus a run can actually anchor on -- see its comment.
 # NOT        length_range, copies, require_annotation_any, rdrp_name, layout,
 # verified   polyprotein_cleaved, baltimore. These come from the literature and
 #            nothing in PalmDB or Serratus confirms them. They are also the
@@ -515,8 +517,18 @@ Cystoviridae:
   n_sotus: 16
   baltimore: dsRNA
   rdrp_name: P2
-  anchor_motif: GDD
-  provenance: "GDD in 68% of 16 palmprints, SDD in 31% -- a weak call"
+  anchor_motif: SDD
+  # Overrides the palmprint ballot, which said GDD in 68% of 16 sOTUs. That
+  # ballot is a clade average, but anchor_motif is matched against the ONE
+  # reference sequence and structure a run picks, and for this family that is
+  # phi6 P2 -- the type species and the only cystovirus with a polymerase
+  # structure. phi6 P2 has no GDD anywhere in its 665 aa; its catalytic motif
+  # is SDD at 453 (P11124). GDD is real but minority: of 19 full-length
+  # cystovirus RdRps in UniProt, 16 are SDD (all phi6 isolates, phi13, phiNN,
+  # phiYY, Acinetobacter phage CAP7) and 3 are GDD (phi8, phi12, phi2954).
+  # No sequence carries both, so the motif discriminates cleanly -- if a run is
+  # ever anchored on phi8, phi12 or phi2954, set GDD in that config.
+  provenance: "SDD@453 in phi6 P2 (UniProt P11124); 16/19 full-length cystovirus RdRps in UniProt are SDD, 3 are GDD (phi8, phi12, phi2954). Contradicts the palmprint ballot (GDD 68% of 16)."
   length_range: [640, 680]
   layout: monomeric
   polyprotein_cleaved: true
