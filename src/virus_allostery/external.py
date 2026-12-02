@@ -64,10 +64,17 @@ class ExternalRequest:
     #: for directories relative to the remote working directory
     remote_body: str = ""
 
+    #: work that runs once before the per-worker body (e.g. building MSAs)
+    setup_body: str = ""
+
 
 def _write_job_script(req: ExternalRequest, results_hint: Path) -> Path:
     submit_dir = ensure_dir(req.step_dir / "submit")
     script = submit_dir / f"run_{req.tool}.sh"
+    # the single-machine script has no working directory of its own, so
+    # the placeholders resolve to absolute paths here
+    setup = req.setup_body.format(inputs=req.input_dir,
+                                  results=results_hint).strip()
     body = req.job_script_body.strip() or (
         f"# No command template configured for {req.tool}.\n"
         f"# Run {req.tool} over the inputs in: {req.input_dir}\n"
@@ -78,7 +85,8 @@ def _write_job_script(req: ExternalRequest, results_hint: Path) -> Path:
         f"# {req.tool} job for step s{req.step:03d}\n"
         f"# Inputs : {req.input_dir}\n"
         f"# Results: {results_hint}\n\n"
-        f"{body}\n"
+        + (f"{setup}\n\n" if setup else "")
+        + f"{body}\n"
     )
     script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP)
 
@@ -165,6 +173,7 @@ def obtain_results(config, paths, req: ExternalRequest) -> Path:
             RemoteSettings.from_config(config, req.tool), tool=req.tool, step=req.step,
             input_dir=req.input_dir, out_dir=default_out,
             body=req.remote_body.format(inputs="inputs", results="results"),
+            setup_body=req.setup_body.format(inputs="inputs", results="results"),
             is_complete=req.is_complete)
 
     if mode == "submit":

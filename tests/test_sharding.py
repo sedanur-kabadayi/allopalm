@@ -110,9 +110,15 @@ class TestWriteShards(unittest.TestCase):
 
 
 class TestLocalParallelRunner(unittest.TestCase):
-    """Local `run` mode on a multi-GPU box: one process per GPU, pinned."""
+    """Local `run` mode on a multi-GPU box: one process per GPU, pinned.
+
+    These cover the inline path, where each worker builds its own MSAs, so
+    they pin ``split_msa`` off; the two-phase path is covered by
+    :class:`TestSplitMsaRunner`.
+    """
 
     def jobs_for(self, **kw):
+        kw.setdefault("external__colabfold__split_msa", False)
         seen = {}
 
         def fake(jobs, extra):
@@ -151,7 +157,7 @@ class TestLocalParallelRunner(unittest.TestCase):
 
     def test_a_single_worker_still_folds_the_whole_file_sequentially(self):
         calls = []
-        config = FakeConfig()
+        config = FakeConfig(external__colabfold__split_msa=False)
         with tempfile.TemporaryDirectory() as tmp:
             inp, out = Path(tmp) / "in", Path(tmp) / "out"
             (inp / s007.SHARD_DIR).mkdir(parents=True)
@@ -163,6 +169,204 @@ class TestLocalParallelRunner(unittest.TestCase):
                 s007._colabfold_runner(config, None)(inp, out)
         used = [Path(c[-2]).name for c in calls]
         self.assertEqual(sorted(used), ["complex.fasta", "palmcore.fasta"])
+
+
+class TestSplitMsaRunner(unittest.TestCase):
+    """The two-phase path: build every MSA once, then fold from the a3m files."""
+
+    RECORDS = {"complex": ["c0", "c1", "c2"], "palmcore": ["p0", "p1"]}
+
+    def _inputs(self, tmp, with_msas=True):
+        inp = Path(tmp) / "in"
+        inp.mkdir(parents=True)
+        for name, ids in self.RECORDS.items():
+            (inp / f"{name}.fasta").write_text(
+                "".join(f">{i}\nMKV\n" for i in ids))
+            if with_msas:
+                msa_dir = inp / s007.MSA_DIR / name
+                msa_dir.mkdir(parents=True)
+                for i in ids:
+                    # the suffix ColabFold adds in env MSA mode
+                    (msa_dir / f"{i}_env.a3m").write_text(f"#3\t1\n>{i}\nMKV\n")
+        return inp
+
+    def test_msa_pass_runs_once_over_the_missing_records_only(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            inp = self._inputs(tmp, with_msas=False)
+            # one record already has its alignment
+            done = inp / s007.MSA_DIR / "complex"
+            done.mkdir(parents=True)
+            (done / "c0.a3m").write_text("#3\t1\n>c0\nMKV\n")
+            with mock.patch.object(s007, "run_cmd",
+                                   lambda cmd, **kw: calls.append(cmd)):
+                try:
+                    s007._build_msas(inp, FakeConfig())
+                except Exception:
+                    pass  # the fake run_cmd writes nothing, so the check trips
+        self.assertTrue(all("--msa-only" in c for c in calls), calls)
+        submitted = sorted(Path(c[-2]).name for c in calls)
+        self.assertEqual(submitted, ["complex.fasta", "palmcore.fasta"])
+        # c0 already had an alignment, so only c1 and c2 were resubmitted
+        complex_fasta = [c for c in calls if Path(c[-2]).name == "complex.fasta"][0]
+        text = Path(complex_fasta[-2]).read_text() if Path(complex_fasta[-2]).exists() else ""
+        self.assertNotIn(">c0\n", text)
+
+    def test_msa_args_go_to_the_msa_pass_not_the_fold(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            inp = self._inputs(tmp, with_msas=False)
+            config = FakeConfig(external__colabfold__msa_args=["--pair-mode", "paired"])
+            with mock.patch.object(s007, "run_cmd", lambda cmd, **kw: calls.append(cmd)):
+                try:
+                    s007._build_msas(inp, config)
+                except Exception:
+                    pass
+        self.assertTrue(calls)
+        self.assertIn("--pair-mode", calls[0])
+        self.assertIn("paired", calls[0])
+
+    def test_shards_are_directories_of_a3m_named_after_the_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inp = self._inputs(tmp)
+            records = {name: [s007.FastaRecord(i, "MKV") for i in ids]
+                       for name, ids in self.RECORDS.items()}
+            s007.write_msa_shard_plan(inp, records, 2)
+            built = s007.link_msa_shards(inp)
+            # every record is linked exactly once, and nowhere else
+            linked = sorted(p.name for d, _, _ in built for p in d.iterdir())
+            dirs = sorted(d.name for d, _, _ in built)
+        expected = sorted(f"{i}.a3m" for ids in self.RECORDS.values() for i in ids)
+        self.assertEqual(linked, expected)
+        # shard directories are named <set>.<NN>, and empty ones are not made
+        for name in dirs:
+            model_set, _, index = name.rpartition(".")
+            self.assertIn(model_set, self.RECORDS)
+            self.assertRegex(index, r"^\d{2}$")
+
+    def test_links_drop_the_colabfold_suffix_so_models_keep_the_record_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inp = self._inputs(tmp)
+            records = {"complex": [s007.FastaRecord(i, "MKV")
+                                   for i in self.RECORDS["complex"]]}
+            s007.write_msa_shard_plan(inp, records, 1)
+            built = s007.link_msa_shards(inp)
+            linked = sorted(p.name for p in built[0][0].iterdir())
+        # the files on disk were <id>_env.a3m; ColabFold must still name the
+        # prediction <id>, because covers() looks for <id>_unrelaxed_*.pdb
+        self.assertEqual(linked, ["c0.a3m", "c1.a3m", "c2.a3m"])
+
+    def test_a_missing_alignment_is_an_error_not_a_silent_gap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inp = self._inputs(tmp)
+            (inp / s007.MSA_DIR / "complex" / "c1_env.a3m").unlink()
+            records = {"complex": [s007.FastaRecord(i, "MKV")
+                                   for i in self.RECORDS["complex"]]}
+            s007.write_msa_shard_plan(inp, records, 1)
+            with self.assertRaises(Exception) as ctx:
+                s007.link_msa_shards(inp)
+        self.assertIn("c1", str(ctx.exception))
+
+    def test_finished_predictions_are_not_folded_again(self):
+        seen = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            inp = self._inputs(tmp)
+            out = Path(tmp) / "out"
+            (out / "complex" / "00").mkdir(parents=True)
+            (out / "complex" / "00" / "c0.done.txt").write_text("")
+            with mock.patch.object(s007, "require_tool"), \
+                 mock.patch.object(s007, "_run_colabfold_jobs",
+                                   lambda jobs, extra: seen.update(jobs=jobs)):
+                s007._colabfold_runner(FakeConfig(), None)(inp, out)
+            folded = sorted(p.name for d, _, _ in
+                            [(j[0], None, None) for j in seen["jobs"]]
+                            for p in d.iterdir())
+        self.assertNotIn("c0.a3m", folded)
+        self.assertIn("c1.a3m", folded)
+
+    def test_the_fold_command_never_contains_msa_only(self):
+        seen = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            inp = self._inputs(tmp)
+            out = Path(tmp) / "out"
+            with mock.patch.object(s007, "require_tool"), \
+                 mock.patch.object(s007, "_run_colabfold_jobs",
+                                   lambda jobs, extra: seen.update(extra=extra)):
+                s007._colabfold_runner(FakeConfig(), None)(inp, out)
+        self.assertNotIn("--msa-only", seen["extra"])
+
+
+class TestShardScriptMatchesPython(unittest.TestCase):
+    """The shell script and link_msa_shards must lay out the same thing.
+
+    The remote machine runs the script and this machine runs the Python, so a
+    divergence would mean the two produce different shards from one plan.
+    """
+
+    def test_shell_and_python_agree(self):
+        import subprocess
+        records = {"complex": [s007.FastaRecord(i, "MKV") for i in ("c0", "c1", "c2")],
+                   "palmcore": [s007.FastaRecord(i, "MKV") for i in ("p0", "p1")]}
+        layouts = []
+        for use_shell in (False, True):
+            with tempfile.TemporaryDirectory() as tmp:
+                inp = Path(tmp)
+                for name, recs in records.items():
+                    msa = inp / s007.MSA_DIR / name
+                    msa.mkdir(parents=True)
+                    for r in recs:
+                        (msa / f"{r.id}_env.a3m").write_text(f"#3\t1\n>{r.id}\nMKV\n")
+                s007.write_msa_shard_plan(inp, records, 2)
+                script = s007.write_msa_shard_script(inp)
+                if use_shell:
+                    done = subprocess.run(["bash", str(script)], cwd=inp,
+                                          capture_output=True, text=True)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                else:
+                    s007.link_msa_shards(inp)
+                root = inp / s007.MSA_SHARD_DIR
+                layouts.append(sorted(
+                    str(f.relative_to(root)) for f in root.rglob("*.a3m")))
+        self.assertEqual(layouts[0], layouts[1])
+        self.assertEqual(len(layouts[0]), 5)
+
+    def test_shell_script_fails_loudly_on_a_missing_alignment(self):
+        import subprocess
+        records = {"complex": [s007.FastaRecord(i, "MKV") for i in ("c0", "c1")]}
+        with tempfile.TemporaryDirectory() as tmp:
+            inp = Path(tmp)
+            msa = inp / s007.MSA_DIR / "complex"
+            msa.mkdir(parents=True)
+            (msa / "c0_env.a3m").write_text("#3\t1\n>c0\nMKV\n")
+            s007.write_msa_shard_plan(inp, records, 1)
+            script = s007.write_msa_shard_script(inp)
+            done = subprocess.run(["bash", str(script)], cwd=inp,
+                                  capture_output=True, text=True)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("c1", done.stderr)
+
+
+class TestSplitMsaScripts(unittest.TestCase):
+    """The commands handed to a machine that is not this one."""
+
+    def test_setup_body_builds_both_sets_then_the_shards(self):
+        body = s007._setup_body(FakeConfig())
+        self.assertEqual(body.count("--msa-only"), 2)
+        self.assertIn(s007.MSA_SHARD_SCRIPT, body)
+        self.assertLess(body.index("--msa-only"), body.index(s007.MSA_SHARD_SCRIPT))
+
+    def test_setup_body_is_empty_when_inline(self):
+        self.assertEqual(
+            s007._setup_body(FakeConfig(external__colabfold__split_msa=False)), "")
+
+    def test_remote_body_folds_directories_when_split(self):
+        body = s007._remote_body(FakeConfig())
+        self.assertIn(s007.MSA_SHARD_DIR + "/complex.$n", body)
+        self.assertNotIn(".fasta", body)
+
+    def test_remote_body_keeps_fasta_shards_when_inline(self):
+        body = s007._remote_body(FakeConfig(external__colabfold__split_msa=False))
+        self.assertIn(s007.SHARD_DIR + "/complex.$n.fasta", body)
 
 
 if __name__ == "__main__":

@@ -119,14 +119,39 @@ external:
 
 `--gpu-host`, `--gpus` and `--workers` set these from the command line.
 
-**How the work is split.** Step 007 writes one FASTA per worker into
-`colabfold_input/shards/`, named `complex.00.fasta`, `palmcore.00.fasta` and so
-on. The split is balanced by predicted folding cost (length squared), not record
-count, so one worker does not get every 2,200 aa complex while another gets a
-pile of 380 aa palmcores; and the two model sets are balanced separately, so
-each worker gets a fair share of both. The job script then runs one worker per
-GPU, each pinned with `CUDA_VISIBLE_DEVICES`, all at once, and fails if any
-worker fails.
+**MSAs are built once, up front.** By default step 007 folds in two phases.
+First one serial `colabfold_batch --msa-only` pass over the whole family writes
+one `.a3m` per record into `colabfold_input/msas/complex/` and
+`colabfold_input/msas/palmcore/`; then the fold pass reads those alignments
+instead of searching again. Without this the same MSA search runs once per
+shard, which on a GPU box is the bulk of the wall clock and is not what the
+GPUs are there for. A rerun looks at which `.a3m` files are already on disk and
+searches only the records that are missing, so an interrupted search resumes
+where it stopped.
+
+Put anything that changes how the alignment is built in
+`external.colabfold.msa_args`, not in `args`: `--pair-mode` and
+`--pair-strategy` apply while the MSA is searched and are ignored when
+`colabfold_batch` reads a supplied `.a3m` back, so for a paired complex the
+pairing is decided in phase one. Set `external.colabfold.split_msa: false` to
+go back to the one-phase behaviour, where each worker searches and folds its
+own FASTA shard.
+
+**How the work is split.** The fold pass needs a directory of `.a3m` per
+worker, so step 007 writes `colabfold_input/msa_shards/complex.00/` and so on,
+each holding symlinks (copies, where symlinks are not available) to that
+worker's alignments under the record's own id. `msa_shards.tsv` is the plan
+those links are made from, and `make_msa_shards.sh` rebuilds them on the far
+side from the same file, so the host does not need this pipeline to repair a
+lost link. With `split_msa: false` the shards are FASTA instead, one per worker
+in `colabfold_input/shards/`, named `complex.00.fasta`, `palmcore.00.fasta`.
+
+Either way the split is balanced by predicted folding cost (length squared),
+not record count, so one worker does not get every 2,200 aa complex while
+another gets a pile of 380 aa palmcores; and the two model sets are balanced
+separately, so each worker gets a fair share of both. The job script then runs
+one worker per GPU, each pinned with `CUDA_VISIBLE_DEVICES`, all at once, and
+fails if any worker fails.
 
 With no `gpus` list the least-loaded GPUs are read from `nvidia-smi` at run
 time. If fewer GPUs turn up than there are workers, the list is padded rather

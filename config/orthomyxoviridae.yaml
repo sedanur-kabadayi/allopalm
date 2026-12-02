@@ -124,6 +124,10 @@ frustration:
   index_direction: lower_is_more_frustrated
 
 external:
+  # The complex set here is a real heterotrimer (PA/PB1/PB2), so if MSA
+  # pairing is ever wanted it goes in msa_args, not args: with split_msa
+  # on (the default) the MSA is searched once up front and the fold pass
+  # only reads the resulting a3m, where --pair-mode is ignored.
   colabfold: {mode: submit}
   fpocket: {mode: run}
   p2rank: {mode: run}

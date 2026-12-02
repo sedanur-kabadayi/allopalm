@@ -68,6 +68,8 @@ def plan(config, paths) -> StepPlan:
             "partners": [{"name": p["name"], "copies": int(p.get("copies", 1))}
                          for p in config.partners],
             "core_position": config.get("complex.core_position", "last"),
+            "split_msa": split_msa_enabled(config),
+            "msa_args": msa_args(config),
         },
         tools=["colabfold_batch"] if config.tool_mode("colabfold") == "run" else [],
     )
@@ -77,6 +79,14 @@ def plan(config, paths) -> StepPlan:
 DEFAULT_MAX_COMPLEX_LENGTH = 3000
 #: sub-directory of the ColabFold input holding one FASTA per worker
 SHARD_DIR = "shards"
+#: alignments built by the --msa-only pass, one sub-directory per model set
+MSA_DIR = "msas"
+#: one directory of .a3m per worker per model set, built from MSA_DIR
+MSA_SHARD_DIR = "msa_shards"
+#: which record goes to which worker, read by both the local and remote paths
+MSA_PLAN = "msa_shards.tsv"
+#: builds MSA_SHARD_DIR from MSA_PLAN on whichever machine folds
+MSA_SHARD_SCRIPT = "make_msa_shards.sh"
 
 
 def complex_length(record) -> int:
@@ -163,8 +173,14 @@ def build_complex_records(config, core_seqs: Dict[str, str],
 
 
 def _cf_args(config) -> str:
-    return " ".join(shlex.quote(str(a))
+    """The configured ColabFold flags, with a trailing space when there are any.
+
+    Empty by default, so the commands read ``colabfold_batch <in> <out>``
+    rather than carrying a stray double space.
+    """
+    args = " ".join(shlex.quote(str(a))
                     for a in (config.get("external.colabfold.args", []) or []))
+    return args + " " if args else ""
 
 
 def worker_count(config) -> int:
@@ -200,6 +216,150 @@ def write_shards(out_dir: Path, records_by_set: Dict[str, List[FastaRecord]],
         for index, shard in enumerate(shards):
             written.append(write_fasta(shard_dir / f"{name}.{index:02d}.fasta", shard))
     return written
+
+
+def split_msa_enabled(config) -> bool:
+    """True when the MSAs are built in one pass before any folding starts.
+
+    Otherwise ColabFold searches the MSA server from inside each folding
+    process: every worker holds a GPU idle while it waits on the network, and
+    several workers query the server at once from one address, which ColabFold
+    asks callers not to do.
+    """
+    return bool(config.get("external.colabfold.split_msa", True))
+
+
+def msa_args(config) -> List[str]:
+    """Flags for the ``--msa-only`` pass.
+
+    They are separate from ``external.colabfold.args`` because ``--pair-mode``
+    and ``--pair-strategy`` act when an alignment is *built* and are ignored
+    when a prebuilt one is read back.  For a complex they therefore have to be
+    given here; putting them on the folding command would silently do nothing.
+    """
+    return [str(a) for a in (config.get("external.colabfold.msa_args", []) or [])]
+
+
+def a3m_for(msa_dir: Path, record_id: str) -> Optional[Path]:
+    """The alignment ColabFold wrote for ``record_id``, whatever it named it.
+
+    ColabFold names the file after the job, and the job name picks up a suffix
+    from the MSA mode (``<id>_env.a3m``), so an exact match is tried first and
+    a prefix match second.
+    """
+    exact = msa_dir / f"{record_id}.a3m"
+    if exact.is_file():
+        return exact
+    matches = sorted(p for p in msa_dir.rglob(f"{record_id}*.a3m") if p.is_file())
+    return matches[0] if matches else None
+
+
+def records_missing_msa(msa_root: Path,
+                        records_by_set: Dict[str, List[FastaRecord]]
+                        ) -> Dict[str, List[FastaRecord]]:
+    """Per model set, the records that have no alignment yet."""
+    return {name: [r for r in records if a3m_for(msa_root / name, r.id) is None]
+            for name, records in records_by_set.items()}
+
+
+def write_msa_shard_plan(out_dir: Path,
+                         records_by_set: Dict[str, List[FastaRecord]],
+                         workers: int) -> Path:
+    """``<set>\t<NN>\t<id>`` for every record: who folds what.
+
+    The split is the single source of truth for both the local runner and the
+    shell script that rebuilds it on a remote machine, so the two cannot
+    drift apart.
+    """
+    rows = []
+    for name, shards in balanced_shards_by_set(records_by_set, workers).items():
+        for index, shard in enumerate(shards):
+            for record in shard:
+                rows.append((name, f"{index:02d}", record.id))
+    path = out_dir / MSA_PLAN
+    path.write_text("".join("\t".join(row) + "\n" for row in rows))
+    return path
+
+
+#: Rebuilds the per-worker alignment directories from MSA_PLAN.  It links
+#: rather than copies, and always lands the link at ``<id>.a3m`` so ColabFold
+#: names the model after the record whatever it called the alignment.
+MSA_SHARD_SH = """#!/usr/bin/env bash
+# Build one directory of alignments per worker, from {plan}.
+set -euo pipefail
+cd "$(dirname "$0")"
+rm -rf {shards}
+missing=0
+while IFS=$'\t' read -r set idx id; do
+  [ -n "${{set:-}}" ] || continue
+  src="{msas}/$set/$id.a3m"
+  if [ ! -f "$src" ]; then
+    src=$(ls "{msas}/$set/$id"*.a3m 2>/dev/null | head -n 1 || true)
+  fi
+  if [ -z "$src" ] || [ ! -f "$src" ]; then
+    echo "no alignment for $id in {msas}/$set" >&2
+    missing=$((missing + 1))
+    continue
+  fi
+  mkdir -p "{shards}/$set.$idx"
+  ln -sf "../../$src" "{shards}/$set.$idx/$id.a3m"
+done < {plan}
+if [ "$missing" -gt 0 ]; then
+  echo "$missing record(s) have no alignment; run the --msa-only pass first" >&2
+  exit 1
+fi
+"""
+
+
+def write_msa_shard_script(out_dir: Path) -> Path:
+    import stat as _stat
+    path = out_dir / MSA_SHARD_SCRIPT
+    path.write_text(MSA_SHARD_SH.format(plan=MSA_PLAN, msas=MSA_DIR, shards=MSA_SHARD_DIR))
+    path.chmod(path.stat().st_mode | _stat.S_IXUSR | _stat.S_IXGRP)
+    return path
+
+
+def link_msa_shards(input_dir: Path) -> List["tuple[Path, str, int]"]:
+    """Build the per-worker alignment directories; returns ``(dir, set, index)``.
+
+    The Python twin of :data:`MSA_SHARD_SH`, reading the same plan file.
+    """
+    import os
+    import shutil
+
+    plan = input_dir / MSA_PLAN
+    if not plan.exists():
+        raise PipelineError(f"the MSA shard plan is missing: {plan}")
+    shard_root = input_dir / MSA_SHARD_DIR
+    if shard_root.exists():
+        shutil.rmtree(shard_root)
+    built: Dict["tuple[str, int]", Path] = {}
+    missing: List[str] = []
+    for line in plan.read_text().splitlines():
+        if not line.strip():
+            continue
+        name, index_text, record_id = line.split("\t")
+        index = int(index_text)
+        source = a3m_for(input_dir / MSA_DIR / name, record_id)
+        if source is None:
+            missing.append(record_id)
+            continue
+        target_dir = built.get((name, index))
+        if target_dir is None:
+            target_dir = ensure_dir(shard_root / f"{name}.{index:02d}")
+            built[(name, index)] = target_dir
+        link = target_dir / f"{record_id}.a3m"
+        if link.exists() or link.is_symlink():
+            link.unlink()
+        try:
+            os.symlink(os.path.relpath(source, target_dir), link)
+        except OSError:
+            shutil.copyfile(source, link)
+    if missing:
+        raise PipelineError(
+            f"{len(missing)} record(s) have no alignment "
+            f"(first: {', '.join(missing[:3])}); the --msa-only pass has not finished")
+    return [(path, name, index) for (name, index), path in sorted(built.items())]
 
 
 def finished_predictions(out_dir: Path) -> set:
@@ -296,12 +456,75 @@ def _remaining_jobs(input_dir: Path, out_dir: Path, workers: int,
     return jobs, skipped
 
 
+def _build_msas(input_dir: Path, config) -> None:
+    """One serial ``--msa-only`` pass over whatever still lacks an alignment.
+
+    Only the missing records are submitted, so a resumed run does not ask the
+    server again for the ones it already has.
+    """
+    msa_root = ensure_dir(input_dir / MSA_DIR)
+    records_by_set = {path.stem: list(read_fasta(path))
+                      for path in sorted(input_dir.glob("*.fasta"))}
+    todo = records_missing_msa(msa_root, records_by_set)
+    outstanding = sum(len(records) for records in todo.values())
+    if not outstanding:
+        log.info("colabfold: every alignment is already built")
+        return
+    have = sum(len(r) for r in records_by_set.values()) - outstanding
+    if have:
+        log.info("colabfold: %d alignment(s) already built, %d to go", have, outstanding)
+    todo_dir = ensure_dir(input_dir / MSA_DIR / TODO_DIR)
+    for name, records in todo.items():
+        if not records:
+            continue
+        fasta = write_fasta(todo_dir / f"{name}.fasta", records)
+        log.info("colabfold: building %d alignment(s) for %s", len(records), name)
+        run_cmd(["colabfold_batch", "--msa-only", *msa_args(config),
+                 str(fasta), str(ensure_dir(msa_root / name))], logger=log)
+    still = records_missing_msa(msa_root, records_by_set)
+    short = sum(len(records) for records in still.values())
+    if short:
+        raise PipelineError(
+            f"the --msa-only pass finished but {short} record(s) still have no "
+            f"alignment under {msa_root}; see the ColabFold output above")
+
+
+def _msa_fold_jobs(input_dir: Path, out_dir: Path, workers: int,
+                   gpus: List[int]) -> "tuple[List[tuple[Path, Path, Optional[int]]], int]":
+    """Fold-from-alignment jobs for the records that are not finished yet."""
+    done = finished_predictions(out_dir)
+    records_by_set = {path.stem: list(read_fasta(path))
+                      for path in sorted(input_dir.glob("*.fasta"))}
+    total = sum(len(records) for records in records_by_set.values())
+    remaining = {name: [r for r in records if r.id not in done]
+                 for name, records in records_by_set.items()}
+    skipped = total - sum(len(records) for records in remaining.values())
+    write_msa_shard_plan(input_dir, remaining, workers)
+    jobs = [(shard_dir, ensure_dir(out_dir / name / f"{index:02d}"),
+             gpus[index % len(gpus)] if gpus else None)
+            for shard_dir, name, index in link_msa_shards(input_dir)]
+    return jobs, skipped
+
+
 def _colabfold_runner(config, paths):
     def run_colabfold(input_dir: Path, out_dir: Path) -> None:
         require_tool("colabfold_batch", why="external.colabfold.mode is 'run'")
         extra = config.get("external.colabfold.args", []) or []
         workers = worker_count(config)
         gpus = [int(g) for g in (config.get("external.colabfold.gpus", None) or [])]
+
+        if split_msa_enabled(config):
+            _build_msas(input_dir, config)
+            jobs, skipped = _msa_fold_jobs(input_dir, out_dir, workers, gpus)
+            if skipped:
+                log.info("colabfold: %d prediction(s) already finished, skipping", skipped)
+            if not jobs:
+                log.info("colabfold: every prediction is already finished")
+                return
+            log.info("colabfold: folding %d shard(s) over %d worker(s) from prebuilt MSAs",
+                     len(jobs), workers)
+            _run_colabfold_jobs(jobs, extra)
+            return
 
         if workers > 1:
             jobs, skipped = _remaining_jobs(input_dir, out_dir, workers, gpus)
@@ -319,6 +542,53 @@ def _colabfold_runner(config, paths):
             run_cmd(["colabfold_batch", *[str(a) for a in extra],
                      str(fasta), str(target)], logger=log)
     return run_colabfold
+
+
+def _setup_body(config) -> str:
+    """The once-only phase: build every alignment, then lay out the shards."""
+    if not split_msa_enabled(config):
+        return ""
+    flags = (" " + " ".join(shlex.quote(a) for a in msa_args(config))
+             if msa_args(config) else "")
+    return (
+        f"colabfold_batch --msa-only{flags} "
+        "{inputs}/" + OUT_COMPLEX + " {inputs}/" + MSA_DIR + "/complex\n"
+        f"colabfold_batch --msa-only{flags} "
+        "{inputs}/" + OUT_PALMCORE + " {inputs}/" + MSA_DIR + "/palmcore\n"
+        "bash {inputs}/" + MSA_SHARD_SCRIPT + "\n")
+
+
+def _remote_body(config) -> str:
+    """The per-worker phase."""
+    if split_msa_enabled(config):
+        return (
+            "colabfold_batch " + _cf_args(config)
+            + "{inputs}/" + MSA_SHARD_DIR + "/complex.$n {results}/complex/$n\n"
+            "colabfold_batch " + _cf_args(config)
+            + "{inputs}/" + MSA_SHARD_DIR + "/palmcore.$n {results}/palmcore/$n\n")
+    return (
+        "colabfold_batch " + _cf_args(config)
+        + "{inputs}/" + SHARD_DIR + "/complex.$n.fasta {results}/complex/$n\n"
+        "colabfold_batch " + _cf_args(config)
+        + "{inputs}/" + SHARD_DIR + "/palmcore.$n.fasta {results}/palmcore/$n\n")
+
+
+def _job_script_body(config, out_dir: Path, step_dir: Path) -> str:
+    """The single-machine script handed to whoever runs ColabFold elsewhere."""
+    results = step_dir / RESULTS_DIRNAME
+    if split_msa_enabled(config):
+        # The setup phase has already built the alignments and the shard
+        # directories; this folds them without touching the MSA server.
+        return (f"for shard in {out_dir / MSA_SHARD_DIR}/complex.*; do\n"
+                f'  colabfold_batch {_cf_args(config)}"$shard" '
+                f'{results}/complex/"$(basename "$shard" | cut -d. -f2)"\n'
+                f"done\n"
+                f"for shard in {out_dir / MSA_SHARD_DIR}/palmcore.*; do\n"
+                f'  colabfold_batch {_cf_args(config)}"$shard" '
+                f'{results}/palmcore/"$(basename "$shard" | cut -d. -f2)"\n'
+                f"done\n")
+    return (f"colabfold_batch {out_dir / OUT_COMPLEX} {results}/complex\n"
+            f"colabfold_batch {out_dir / OUT_PALMCORE} {results}/palmcore\n")
 
 
 def run(config, paths) -> StepResult:
@@ -375,11 +645,16 @@ def run(config, paths) -> StepResult:
     } for r in palmcore_records)
 
     workers = worker_count(config)
-    shards = write_shards(out_dir, {"complex": records, "palmcore": palmcore_records},
-                          workers)
+    records_by_set = {"complex": records, "palmcore": palmcore_records}
+    shards = write_shards(out_dir, records_by_set, workers)
     if workers > 1:
         log.info("%d shard(s) for %d parallel worker(s), one GPU each",
                  len(shards), workers)
+    if split_msa_enabled(config):
+        # Written here, not in the runner, so that the machine that folds gets
+        # the split and the script that rebuilds it along with the inputs.
+        write_msa_shard_plan(out_dir, records_by_set, workers)
+        write_msa_shard_script(out_dir)
 
     chainmap_path = write_table(step_dir / OUT_CHAINMAP, chain_map,
                                 fieldnames=CHAINMAP_FIELDS)
@@ -401,20 +676,16 @@ def run(config, paths) -> StepResult:
              "{id}_relaxed_rank_001*.pdb"),
             label="prediction"),
         local_runner=_colabfold_runner(config, paths),
-        job_script_body=(
-            f"colabfold_batch {out_dir / OUT_COMPLEX} "
-            f"{step_dir / RESULTS_DIRNAME}/complex\n"
-            f"colabfold_batch {out_dir / OUT_PALMCORE} "
-            f"{step_dir / RESULTS_DIRNAME}/palmcore\n"
-        ),
-        remote_body=(
-            "colabfold_batch " + _cf_args(config)
-            + " {inputs}/" + SHARD_DIR + "/complex.$n.fasta {results}/complex/$n\n"
-            "colabfold_batch " + _cf_args(config)
-            + " {inputs}/" + SHARD_DIR + "/palmcore.$n.fasta {results}/palmcore/$n\n"),
+        job_script_body=_job_script_body(config, out_dir, step_dir),
+        remote_body=_remote_body(config),
+        setup_body=_setup_body(config),
         instructions=[
             "Both FASTA files must be predicted: the complex models and the "
             "palmcore models. Step 010 intersects pockets found on both.",
+            *(["The MSAs are built first, in one pass, then the workers fold "
+               "from them: run the --msa-only commands (and make_msa_shards.sh) "
+               "before the folding commands."]
+              if split_msa_enabled(config) else []),
         ],
     ))
 

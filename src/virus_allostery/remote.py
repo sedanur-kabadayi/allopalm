@@ -113,7 +113,8 @@ def gpu_assignment(gpus: Optional[List[int]], workers: int) -> str:
     return "\n".join(lines)
 
 
-def job_script(tool: str, body: str, settings: RemoteSettings) -> str:
+def job_script(tool: str, body: str, settings: RemoteSettings,
+               setup_body: str = "") -> str:
     """The script that runs on the remote machine.
 
     It records ``running``/``done``/``failed:<code>`` and its PID, so the driver
@@ -121,6 +122,12 @@ def job_script(tool: str, body: str, settings: RemoteSettings) -> str:
     one shard, with ``$n`` standing for the two-digit shard number; it is run
     once per worker, each pinned to its own GPU with ``CUDA_VISIBLE_DEVICES``
     and writing to its own log. The job fails if any worker does.
+
+    ``setup_body`` runs once, before the workers start, for work that must not
+    be repeated by each of them -- building the MSAs is the case this exists
+    for: it is one serial pass over the whole family, and running it inside the
+    worker loop would both duplicate it and open one connection to the MSA
+    server per GPU.
     """
     status = f".{tool}.status"
     indented = "\n".join("    " + line if line.strip() else line
@@ -137,6 +144,10 @@ def job_script(tool: str, body: str, settings: RemoteSettings) -> str:
         *settings.setup,
         gpu_assignment(settings.gpus, settings.worker_count),
         "mkdir -p logs",
+        *([f"echo 'setup: {tool} setup phase, before the workers start'",
+           "(", *("  " + line if line.strip() else line
+                  for line in setup_body.strip().splitlines()),
+           ") 2>&1 | tee logs/setup.log"] if setup_body.strip() else []),
         "pids=()",
         'for i in "${!GPU_LIST[@]}"; do',
         '  n=$(printf "%02d" "$i")',
@@ -211,6 +222,7 @@ def remote_state(transport, settings: RemoteSettings, tool: str) -> str:
 def run_remote(settings: RemoteSettings, *, tool: str, step: int, input_dir: Path,
                out_dir: Path, body: str,
                is_complete: Callable[[Path], "tuple[bool, str]"],
+               setup_body: str = "",
                transport=None, sleep: Callable[[float], None] = time.sleep,
                clock: Callable[[], float] = time.monotonic) -> Path:
     """Push inputs, run ``body`` remotely, wait, pull the results into ``out_dir``."""
@@ -226,7 +238,7 @@ def run_remote(settings: RemoteSettings, *, tool: str, step: int, input_dir: Pat
              what="create the working directory")
         log.info("s%03d: copying inputs to %s:%s", step, settings.host, settings.remote_dir)
         transport.push(input_dir, settings.host, f"{settings.remote_dir}/inputs")
-        script = job_script(tool, body, settings)
+        script = job_script(tool, body, settings, setup_body=setup_body)
         _ssh(transport, settings,
              f"cat > {rdir}/run_{tool}.sh <<'__ALLOSTERY_JOB__'\n{script}\n__ALLOSTERY_JOB__",
              what="write the job script")

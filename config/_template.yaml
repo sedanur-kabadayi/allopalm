@@ -299,6 +299,19 @@ external:
     mode: submit
     # results_dir: /path/to/colabfold/output     # required when mode: import
     # args: []                                   # extra colabfold_batch flags
+    # Two-phase folding (default). Phase 1 runs colabfold_batch --msa-only once
+    # over the whole family and writes one .a3m per record; phase 2 shards those
+    # a3m files across the workers and folds them. The MSA search then happens
+    # once instead of once per shard, and a rerun skips records whose .a3m is
+    # already on disk. Set to false for the old behaviour, where each worker
+    # searches and folds its own FASTA shard inline.
+    # split_msa: true
+    # Flags for the --msa-only phase only. Anything that affects how the MSA is
+    # built belongs here, NOT in args: colabfold_batch applies --pair-mode and
+    # --pair-strategy only while searching, and ignores them when it reads a
+    # supplied a3m back. For a paired-complex family such as Orthomyxoviridae,
+    # pairing is therefore decided here.
+    # msa_args: ["--pair-mode", "paired", "--pair-strategy", "greedy"]
   fpocket:
     mode: run
   p2rank:

@@ -466,6 +466,14 @@ def validate(config: Config) -> None:
             if gpus is not None and (not isinstance(gpus, list) or not all(
                     isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in gpus)):
                 e.append(f"external.{tool}.gpus must be a list of GPU indices, e.g. [2, 3]")
+        split_msa = g(f"external.{tool}.split_msa", None)
+        if split_msa is not None and not isinstance(split_msa, bool):
+            e.append(f"external.{tool}.split_msa must be true or false "
+                     f"(got {split_msa!r})")
+        msa_args = g(f"external.{tool}.msa_args", None)
+        if msa_args is not None and not isinstance(msa_args, list):
+            e.append(f"external.{tool}.msa_args must be a list of flags, "
+                     'e.g. ["--pair-mode", "unpaired_paired"]')
         workers = g(f"external.{tool}.workers", None)
         if workers is not None and (not isinstance(workers, int)
                                     or isinstance(workers, bool) or workers < 0):
