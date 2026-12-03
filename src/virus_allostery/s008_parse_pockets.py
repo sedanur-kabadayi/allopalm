@@ -16,7 +16,7 @@ import re
 import csv
 import shutil
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Set
 
 from .errors import PipelineError, ValidationError
 from .external import ExternalRequest, covers, obtain_results
@@ -73,11 +73,26 @@ def model_group(path: Path) -> str:
     """The sequence a predicted structure belongs to, from its filename.
 
     ``BFF46955.1_unrelaxed_rank_003_..._seed_000.pdb`` -> ``BFF46955.1``.
+
+    A name with no ``_rank_`` must group with the ranked ones, which is why the
+    relaxation tag is cut even when the rank split did not fire. ColabFold
+    writes every model out as ``<id>_unrelaxed_<model>_seed_<n>.pdb`` while the
+    sequence is still folding and only inserts ``_rank_NNN_`` when it finishes,
+    so an unranked name is the residue of a fold that died mid-write. Splitting
+    on ``_rank_`` alone left the whole filename as the group, so those leftovers
+    formed groups of their own instead of competing with the completed fold:
+    three abandoned models of ``u3067`` entered the run as three extra
+    sequences, and step 011, which keys on ``model_id`` and unions residues,
+    counted that one core with the union of four models' pockets.
     """
     head = path.name.split("_rank_")[0]
+    for tag in ("_unrelaxed_", "_relaxed_"):
+        if tag in head:
+            head = head.split(tag)[0]
+            break
     for tag in ("_unrelaxed", "_relaxed"):
         if head.endswith(tag):
-            return head[: -len(tag)]
+            head = head[: -len(tag)]
     return head
 
 
@@ -90,6 +105,15 @@ def select_structures(pdbs: Sequence[Path], keep: str = "rank_001") -> List[Path
     changes what the thresholds mean. ``rank_001`` keeps the top-ranked model of
     each sequence -- preferring the Amber-relaxed copy when ``--amber`` produced
     one, so the pair is never counted twice.
+
+    A model whose name carries no ``_rank_`` label sorts *after* every ranked
+    one.  ColabFold writes each model under an unranked name while the fold is
+    still running and renames it to ``_rank_NNN_`` only when the sequence
+    finishes, so an unranked file is what a fold that died mid-write leaves
+    behind.  Treating a missing rank as ``0`` put it ahead of rank 1: an
+    interrupted fold of ``u3067`` left in one shard directory was chosen over
+    the completed fold of the same core in another, and the real top-ranked
+    model never reached the detectors.
     """
     if keep not in MODEL_CHOICES:
         raise ValidationError(
@@ -99,14 +123,29 @@ def select_structures(pdbs: Sequence[Path], keep: str = "rank_001") -> List[Path
 
     def sort_key(path: Path):
         match = RANK_RE.search(path.name)
-        rank = int(match.group(1)) if match else 0
-        return (rank, 0 if "_relaxed_" in path.name else 1, path.name)
+        return (0 if match else 1,
+                int(match.group(1)) if match else 0,
+                0 if "_relaxed_" in path.name else 1,
+                path.name)
 
     best: Dict[str, Path] = {}
     for path in sorted(pdbs):
         group = model_group(path)
         if group not in best or sort_key(path) < sort_key(best[group]):
             best[group] = path
+
+    interrupted = sorted(
+        path.name for path in pdbs
+        if not RANK_RE.search(path.name)
+        and RANK_RE.search(best[model_group(path)].name))
+    if interrupted:
+        shown = ", ".join(interrupted[:5])
+        if len(interrupted) > 5:
+            shown += f", ... ({len(interrupted)} in all)"
+        log.warning("ignoring %d structure(s) with no _rank_ label, in favour "
+                    "of a completed fold of the same sequence; an unranked "
+                    "name is what a ColabFold run that died mid-write leaves "
+                    "behind: %s", len(interrupted), shown)
     return sorted(best.values())
 
 
@@ -198,12 +237,42 @@ def _p2rank_runner(config, structures: List[Path]):
 # --------------------------------------------------------------------------
 
 
-def parse_fpocket_dir(results_dir: Path, chain_map: Dict[str, Dict[str, str]]) -> List[Dict]:
-    """One row per pocket, residues as ``CHAIN_RESNUM_RESNAME``."""
+def _log_skipped(tool: str, skipped: Sequence[str]) -> None:
+    """Say which results in the output directory this run did not ask for."""
+    if not skipped:
+        return
+    shown = ", ".join(sorted(skipped)[:5])
+    if len(skipped) > 5:
+        shown += f", ... ({len(skipped)} in all)"
+    log.info("%s: %d result(s) in the output directory are not for a structure "
+             "this run selected, and were not parsed: %s",
+             tool, len(skipped), shown)
+
+
+def parse_fpocket_dir(results_dir: Path, chain_map: Dict[str, Dict[str, str]],
+                      wanted: Optional[Set[str]] = None) -> List[Dict]:
+    """One row per pocket, residues as ``CHAIN_RESNUM_RESNAME``.
+
+    ``wanted`` is the structure names this run selected, without ``.pdb``;
+    results for anything else are skipped.  Pass it: this directory holds more
+    than the current selection in two ordinary cases, and reading all of it is
+    wrong in both.  It is never cleared, so an earlier run's results survive
+    whatever changed since -- an interrupted ColabFold fold of ``u3067`` left
+    three extra models behind, and because step 011 keys on ``model_id`` and
+    *unions* residues, that one core's pocket-lining set became the union over
+    four models instead of one.  And in ``submit`` mode the job script runs
+    fpocket over every ``.pdb`` under the structures directory, so with
+    ``pockets.models: rank_001`` the directory legitimately holds all five
+    models per sequence while only one belongs in the table.
+    """
     rows: List[Dict] = []
     known = list(chain_map)
+    skipped: List[str] = []
     for folder in sorted(p for p in results_dir.rglob("*_out") if p.is_dir()):
         pdb_name = folder.name[: -len("_out")]
+        if wanted is not None and pdb_name not in wanted:
+            skipped.append(pdb_name)
+            continue
         pockets_dir = folder / "pockets"
         if not pockets_dir.is_dir():
             continue
@@ -231,15 +300,26 @@ def parse_fpocket_dir(results_dir: Path, chain_map: Dict[str, Dict[str, str]]) -
                 "residues": " ".join(sorted(residues)),
             })
             index += 1
+    _log_skipped("fpocket", skipped)
     return rows
 
 
-def parse_p2rank_dir(results_dir: Path, chain_map: Dict[str, Dict[str, str]]) -> List[Dict]:
-    """One row per predicted pocket, residues as ``CHAIN_RESNUM``."""
+def parse_p2rank_dir(results_dir: Path, chain_map: Dict[str, Dict[str, str]],
+                     wanted: Optional[Set[str]] = None) -> List[Dict]:
+    """One row per predicted pocket, residues as ``CHAIN_RESNUM``.
+
+    ``wanted`` is the structure names this run selected, *with* ``.pdb``, since
+    that is the shape P2Rank gives its output files.  See
+    :func:`parse_fpocket_dir` for why the filter is needed.
+    """
     rows: List[Dict] = []
     known = list(chain_map)
+    skipped: List[str] = []
     for predictions in sorted(results_dir.rglob("*_predictions.csv")):
         pdb_name = predictions.name[: -len("_predictions.csv")]
+        if wanted is not None and pdb_name not in wanted:
+            skipped.append(pdb_name)
+            continue
         model_id = model_id_from_filename(pdb_name, known)
         model_set = chain_map.get(model_id, {}).get("model_set", "") if model_id else ""
         with open(predictions, newline="") as fh:
@@ -257,6 +337,7 @@ def parse_p2rank_dir(results_dir: Path, chain_map: Dict[str, Dict[str, str]]) ->
                     "n_residues": len(residues.split()) if residues else 0,
                     "residues": residues,
                 })
+    _log_skipped("P2Rank", skipped)
     return rows
 
 
@@ -302,7 +383,8 @@ def run(config, paths) -> StepResult:
                 f'done\n'
             ),
         ))
-        rows = parse_fpocket_dir(Path(results), chain_map)
+        rows = parse_fpocket_dir(Path(results), chain_map,
+                                 wanted={p.stem for p in structures})
         if not rows:
             raise ValidationError(
                 f"fpocket results at {results} contained no pockets to parse"
@@ -330,7 +412,8 @@ def run(config, paths) -> StepResult:
                 f'-c {config.get("pockets.p2rank_model", "alphafold")}\n'
             ),
         ))
-        rows = parse_p2rank_dir(Path(results), chain_map)
+        rows = parse_p2rank_dir(Path(results), chain_map,
+                                wanted={p.name for p in structures})
         if not rows:
             raise ValidationError(
                 f"P2Rank results at {results} contained no predictions to parse"
