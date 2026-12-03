@@ -300,10 +300,10 @@ Orthomyxoviridae:
   partners:
     - {name: PA, copies: 1, length_range: [500, 830],
        require_annotation_any: ["PA", "P3", "polymerase acidic"],
-       pair_by: [organism, strain, taxid]}
+       pair_by: [organism, strain, taxid, species]}
     - {name: PB2, copies: 1, length_range: [650, 830],
        require_annotation_any: ["PB2", "polymerase basic 2"],
-       pair_by: [organism, strain, taxid]}
+       pair_by: [organism, strain, taxid, species]}
   # lengths measured at NCBI by genus: PA 500-820 (Isavirus ~520, Thogoto/Sardino ~620,
   # influenza 700-740, Quaranja up to 820); PB2 650-830 (Isa ~720, flu 740-780, Quaranja ~800)
   notes: "Obligate heterotrimer across three segments; PA is P3 in Influenza C/D."

@@ -17,11 +17,19 @@ Here the partners come from ``complex.partners`` and the pairing rule from
 ``segmented``
     partners sit on different accessions from the catalytic subunit
     (*Orthomyxoviridae*: PA and PB2 are separate segments from PB1).  Each
-    partner is searched against the same database as the core, and hits are
-    paired back by organism, strain and taxid -- the *core's own*, from s002,
-    never that of the record s005 matched it to.  The two are different
+    partner is searched against the same database as the core, and candidates
+    are paired back by organism, strain and taxid -- the *core's own*, from
+    s002, never that of the record s005 matched it to.  The two are different
     viruses whenever the match merely cleared ``min_identity_pct``, and
     pairing on the latter silently assembles chimeras.
+
+    The candidates are not the search hits alone.  A partner is searched with
+    one query, the chain named by ``query_chain`` of ``reference.structure``,
+    so everything the search can offer resembles that one virus; a cofactor
+    from a distant genus is absent from the hit list however many copies the
+    database holds.  :func:`partner_pool` supplies the rest, and ``pair_by``
+    may end in ``species`` to accept a cofactor from another isolate of the
+    same species.  Both are recorded per row in ``pairing``.
 
 The old code took the aligned region as ``aligned[0][0][0]`` to
 ``aligned[0][-1][-1]``, which spans from the first aligned block to the last
@@ -72,7 +80,7 @@ SAME_VIRUS_PIDENT = 95.0
 
 TABLE_FIELDS = [
     "core_id", "partner", "copies", "source_accession", "organism",
-    "start", "end", "length", "pident", "evalue", "bits", "sequence",
+    "start", "end", "length", "pident", "evalue", "bits", "pairing", "sequence",
 ]
 
 STRAIN_RE = re.compile(r"[/(]\s*([A-Za-z0-9_.\- ]{2,})\s*[)/]?")
@@ -166,6 +174,27 @@ def strain_token(organism: str) -> Optional[str]:
     return normalise_organism(inner) or None
 
 
+def species_token(organism: str) -> Optional[str]:
+    """The organism with the strain parenthetical removed.
+
+    ``Influenza A virus (A/duck/Hong Kong/3096/99(H6N2))`` -> ``influenza a virus``
+
+    This is the loosest key ``pair_by`` offers and it must be asked for
+    explicitly, because it pairs a core with a cofactor from a *different
+    isolate of the same species*. For influenza that is sound -- influenza A PA
+    records are 95.0-99.4% identical to one another and PB2 96.3-99.5% -- and it
+    is the only way to pair a strain whose own PA was never deposited. It is
+    still a substitution, so it is recorded in the ``pairing`` column.
+
+    It never crosses a species: an organism with no parenthetical, such as
+    ``Bourbon virus``, yields itself, and a genus name such as ``Thogotovirus``
+    matches only records labelled with that bare genus, not its species.
+    """
+    if not organism:
+        return None
+    return normalise_organism(organism.split(" (")[0]) or None
+
+
 def pairing_keys(organism: str, taxid: Optional[str], fields: Sequence[str]) -> List[str]:
     """Candidate keys for matching a partner hit to a core, most specific first."""
     keys: List[str] = []
@@ -178,6 +207,10 @@ def pairing_keys(organism: str, taxid: Optional[str], fields: Sequence[str]) -> 
             token = strain_token(organism)
             if token:
                 keys.append(f"strain:{token}")
+        elif field == "species":
+            token = species_token(organism)
+            if token:
+                keys.append(f"species:{token}")
     return keys
 
 
@@ -313,8 +346,9 @@ def run(config, paths) -> StepResult:
                 hits, core_of_source, source_seqs, partner, name
             )
         else:
-            paired, unpaired = _pair_segmented(hits, core_rows, identities,
-                                               partner, name)
+            paired, unpaired = _pair_segmented(
+                hits, core_rows, identities, partner, name,
+                pool=partner_pool(spec.database, name))
 
         unpaired_total += len(unpaired)
         log_rows.extend({"partner": name, "core_id": "", "issue": reason}
@@ -339,6 +373,7 @@ def run(config, paths) -> StepResult:
                 "pident": record["pident"],
                 "evalue": record["evalue"],
                 "bits": record["bits"],
+                "pairing": record.get("pairing", "hit"),
                 "sequence": record["sequence"],
             })
             fasta_records.append(FastaRecord(
@@ -385,6 +420,14 @@ def run(config, paths) -> StepResult:
             "s007 would have nothing to assemble"
         )
 
+    by_provenance: Dict[str, int] = defaultdict(int)
+    for row in rows:
+        by_provenance[str(row.get("pairing") or "hit")] += 1
+    for how, n in sorted(by_provenance.items()):
+        if how != "hit":
+            counts["partners_from_" + how.replace("/", "_")] = n
+            log.info("%d partner sequence(s) paired via %s", n, how)
+
     table_path = write_table(step_dir / OUT_TABLE, rows, fieldnames=TABLE_FIELDS)
     fasta_path = write_fasta(step_dir / OUT_FASTA, fasta_records)
 
@@ -406,6 +449,46 @@ def run(config, paths) -> StepResult:
         },
         message=f"{len(complete)}/{len(core_rows)} cores with complete partner set",
     )
+
+
+def partner_pool(database, name: str) -> List[Hit]:
+    """Every record the database build retrieved for this partner.
+
+    ``build_database.py`` writes ``<database>.partner_<name>.faa`` beside the
+    search index: the records an NCBI query for *this subunit* returned, so
+    membership already establishes what they are.
+
+    This is the candidate pool, and it has to be, because the search cannot
+    stand in for it. A partner is searched with one query -- the chain named by
+    ``query_chain``, which comes from ``reference.structure`` -- so every
+    candidate has to resemble *that one virus*. Orthomyxovirus PA and PB2
+    diverge far more than PB1 does: searched with influenza A H7N9 PA (7qtl
+    chain A), the hit list had a median identity of 38% and held no *Isavirus
+    salaris* record at all, though the database carries 37, no *Bourbon virus*
+    though it carries 11, and no PB2 for *Varroa orthomyxovirus-1* though it
+    carries 33. Eight of nine unpaired cores were failing on cofactors that
+    were present the whole time.
+
+    Hits are still preferred where they exist, since they carry an alignment;
+    a record taken from the pool alone gets no identity or e-value and is
+    marked ``database`` in the ``pairing`` column.
+    """
+    if not database:
+        return []
+    path = Path(str(database) + f".partner_{name}.faa")
+    if not path.exists():
+        log.warning("no per-partner database for %s at %s; pairing is limited "
+                    "to what the search returned", name, path)
+        return []
+    pool: List[Hit] = []
+    for record in read_fasta(path):
+        header = f"{record.id} {record.description}".strip()
+        pool.append(Hit(query="", target=record.id, pident=0.0, alnlen=0,
+                        qstart=0, qend=0, tstart=1, tend=len(record.seq),
+                        evalue=0.0, bits=0.0, qlen=0, tlen=len(record.seq),
+                        theader=header, tseq=record.seq))
+    log.info("partner %s: %d record(s) in the per-partner database", name, len(pool))
+    return pool
 
 
 def _length_ok(partner: Dict, length: int) -> bool:
@@ -466,24 +549,45 @@ def _pair_same_polyprotein(hits: Sequence[Hit], core_of_source: Dict[str, str],
     return paired, problems
 
 
-def _pair_segmented(hits: Sequence[Hit], core_rows: Dict[str, Dict],
-                    identities: Dict[str, Tuple[str, Optional[str]]],
-                    partner: Dict, name: str):
-    """Partners live on their own accessions; pair by organism/strain/taxid.
-
-    Keyed on what the *core* is, from :func:`resolve_core_organism`, never on
-    the record s005 matched it to.
-    """
-    fields = partner.get("pair_by", ["organism", "strain", "taxid"])
-
+def _index_candidates(records: Sequence[Hit], partner: Dict,
+                      fields: Sequence[str]) -> Dict[str, List[Hit]]:
+    """Group candidates under every pairing key their organism yields."""
     index: Dict[str, List[Hit]] = defaultdict(list)
-    for hit in hits:
+    for hit in records:
         if not _annotation_ok(partner, hit):
             continue
         if not _length_ok(partner, hit.tlen):
             continue
         for key in pairing_keys(hit.organism or "", hit.taxid, fields):
             index[key].append(hit)
+    return index
+
+
+def _pair_segmented(hits: Sequence[Hit], core_rows: Dict[str, Dict],
+                    identities: Dict[str, Tuple[str, Optional[str]]],
+                    partner: Dict, name: str,
+                    pool: Sequence[Hit] = ()):
+    """Partners live on their own accessions; pair by organism/strain/taxid.
+
+    Keyed on what the *core* is, from :func:`resolve_core_organism`, never on
+    the record s005 matched it to.
+
+    Candidates come from two places. The search hits are preferred, because an
+    alignment to the query is evidence; ``pool`` -- every record the database
+    build retrieved for this partner, see :func:`partner_pool` -- is consulted
+    for a key the hits cannot fill. Searching alone was not enough: the query is
+    one chain of one reference structure, so a cofactor from a genus the
+    reference is distant from never appeared in the hit list even when the
+    database held dozens of them.
+
+    Key order decides specificity, and is only as loose as ``pair_by`` allows:
+    the organism, then its strain token, then its taxid, and a bare species only
+    if ``species`` is listed. Within one key a hit beats a pool record.
+    """
+    fields = partner.get("pair_by", ["organism", "strain", "taxid"])
+
+    index = _index_candidates(hits, partner, fields)
+    pool_index = _index_candidates(pool, partner, fields)
 
     paired: Dict[str, Dict] = {}
     problems: List[str] = []
@@ -492,23 +596,38 @@ def _pair_segmented(hits: Sequence[Hit], core_rows: Dict[str, Dict],
         keys = pairing_keys(organism, taxid, fields)
         candidates: List[Hit] = []
         matched_key = None
+        source = ""
         for key in keys:
             if index.get(key):
-                candidates = index[key]
-                matched_key = key
+                candidates, matched_key, source = index[key], key, "hit"
+                break
+            if pool_index.get(key):
+                candidates, matched_key, source = pool_index[key], key, "database"
                 break
         if not candidates:
             problems.append(
-                f"{core_id}: no {name} hit pairs with "
+                f"{core_id}: no {name} hit or database record pairs with "
                 f"{organism or 'unknown organism'} using {list(fields)}"
             )
             continue
-        best = pick_representative(candidates, partner.get("keep", "best_evalue"))
+        keep = partner.get("keep", "best_evalue")
+        if source == "database":
+            # Pool records carry no alignment, so an e-value ordering would be
+            # arbitrary; take the longest, which is the least truncated.
+            keep = "longest"
+        best = pick_representative(candidates, keep)
+        provenance = source
+        if matched_key and matched_key.startswith("species:"):
+            provenance = f"{source}/species_fallback"
         paired[core_id] = {
             "source": best.target, "organism": best.organism or "",
             "start": 1, "end": best.tlen, "sequence": best.tseq,
             "pident": best.pident, "evalue": best.evalue, "bits": best.bits,
+            "pairing": provenance,
         }
+        if provenance != "hit":
+            log.info("partner %s for core %s came from the %s (%s)",
+                     name, core_id, provenance, best.target)
         log.debug("partner %s paired to %s via %s", name, core_id, matched_key)
     return paired, problems
 

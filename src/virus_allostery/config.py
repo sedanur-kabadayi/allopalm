@@ -27,6 +27,11 @@ RUN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 #: same_polyprotein locates a partner INSIDE the record the core came from,
 #: everything else pairs by organism/strain/taxid. monomeric means no partners.
 VALID_LAYOUTS = {"monomeric", "same_polyprotein", "segmented", "separate_genes"}
+
+#: field names ``complex.partners[].pair_by`` accepts, loosest last.
+#: ``species`` drops the strain parenthetical, so it pairs a core with a
+#: cofactor from another isolate of the same species; it is never implied.
+VALID_PAIR_BY = {"organism", "strain", "taxid", "species"}
 #: Layouts whose partners live on their own accessions.
 PAIRED_BY_ORGANISM = {"segmented", "separate_genes"}
 VALID_DETECTORS = {"fpocket", "p2rank"}
@@ -351,6 +356,13 @@ def validate(config: Config) -> None:
                 if not isinstance(pair_by, list) or not pair_by:
                     e.append(f"{where}.pair_by must be a non-empty list for a segmented "
                              "genome (partners sit on different accessions)")
+                else:
+                    unknown = [f for f in pair_by if f not in VALID_PAIR_BY]
+                    if unknown:
+                        e.append(f"{where}.pair_by has unknown field(s) {unknown}; "
+                                 f"valid: {sorted(VALID_PAIR_BY)}. An unknown name "
+                                 "is silently ignored when pairing, so a typo "
+                                 "would quietly lose partners.")
 
     # -- search ------------------------------------------------------------
     engine = g("search.engine", "mmseqs2")

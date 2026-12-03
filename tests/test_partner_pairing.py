@@ -181,3 +181,141 @@ class TestSegmentedPairing(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCandidatePoolAndSpeciesFallback(unittest.TestCase):
+    """The search cannot be the gate, and a strain-exact key cannot be the floor.
+
+    A partner is searched with one query -- the chain of ``reference.structure``
+    named by ``query_chain`` -- so every hit resembles that one virus. Searched
+    with influenza A H7N9 PA, the real run's hit list held no *Isavirus
+    salaris* record though the database carries 37, none for *Bourbon virus*
+    though it carries 11, and no PB2 for *Varroa orthomyxovirus-1* though it
+    carries 33. Eight of the nine unpaired cores were failing on cofactors that
+    were in the database the whole time.
+    """
+
+    PARTNER = {"name": "PA", "require_annotation_any": ["PA", "polymerase acidic"],
+               "length_range": [500, 830],
+               "pair_by": ["organism", "strain", "taxid"]}
+
+    ISAV_ROW = {"query": "AAF72693.1", "target": "AAW72721.1", "pident": "99.5",
+                "organism": "Infectious salmon anemia virus", "taxid": ""}
+    FLU_ROW = {"query": "B60011", "target": "CAC84862.1", "pident": "98.9",
+               "organism": "Influenza A virus (A/duck/Hong Kong/3096/99(H6N2))",
+               "taxid": ""}
+
+    def pair(self, core_id, row, known, hits, pool=(), pair_by=None):
+        partner = dict(self.PARTNER)
+        if pair_by is not None:
+            partner["pair_by"] = pair_by
+        core_rows = {core_id: dict(row)}
+        identities = {core_id: s006.resolve_core_organism(
+            core_id, dict(row), known)[:2]}
+        return s006._pair_segmented(hits, core_rows, identities, partner,
+                                    "PA", pool=pool)
+
+    # -- the pool ---------------------------------------------------------
+
+    def test_a_cofactor_the_search_never_returned_is_still_found(self):
+        """The real ISAV case: 37 PA records in the database, 0 in the hits."""
+        known = {"AAF72693.1": "Isavirus salaris"}
+        paired, problems = self.pair(
+            "AAF72693.1", self.ISAV_ROW, known,
+            hits=[hit("QQD80185.1", "Influenza A virus")],
+            pool=[hit("ABG65755.1", "Isavirus salaris")])
+        self.assertEqual(paired["AAF72693.1"]["source"], "ABG65755.1")
+        self.assertEqual(paired["AAF72693.1"]["pairing"], "database")
+        self.assertEqual(problems, [])
+
+    def test_a_hit_is_preferred_over_a_pool_record_for_the_same_key(self):
+        known = {"AAF72693.1": "Isavirus salaris"}
+        paired, _ = self.pair(
+            "AAF72693.1", self.ISAV_ROW, known,
+            hits=[hit("FROMHIT.1", "Isavirus salaris")],
+            pool=[hit("FROMPOOL.1", "Isavirus salaris")])
+        self.assertEqual(paired["AAF72693.1"]["source"], "FROMHIT.1")
+        self.assertEqual(paired["AAF72693.1"]["pairing"], "hit")
+
+    def test_the_pool_does_not_pair_a_different_virus(self):
+        """The pool is a wider net, not a looser rule."""
+        known = {"QCF29600.1": "Bourbon virus"}
+        paired, problems = self.pair(
+            "QCF29600.1", BOURBON_ROW, known, hits=[],
+            pool=[hit("CAC84869.1", "Influenza A virus (A/pheasant/Hong Kong/NT261/00(H6N1))")])
+        self.assertEqual(paired, {})
+        self.assertEqual(len(problems), 1)
+
+    def test_a_pool_record_outside_the_length_range_is_not_used(self):
+        known = {"AAF72693.1": "Isavirus salaris"}
+        paired, problems = self.pair(
+            "AAF72693.1", self.ISAV_ROW, known, hits=[],
+            pool=[hit("TOOSHORT.1", "Isavirus salaris", tlen=120)])
+        self.assertEqual(paired, {})
+        self.assertEqual(len(problems), 1)
+
+    # -- the species fallback ---------------------------------------------
+
+    def test_a_strain_without_its_own_cofactor_is_not_paired_by_default(self):
+        """Without 'species' in pair_by nothing changes."""
+        known = {"B60011": "Influenza A virus (A/duck/Hong Kong/3096/99(H6N2))"}
+        paired, problems = self.pair(
+            "B60011", self.FLU_ROW, known, hits=[],
+            pool=[hit("QQD80185.1", "Influenza A virus (A/Anhui/1/2013(H7N9))")])
+        self.assertEqual(paired, {})
+        self.assertEqual(len(problems), 1)
+
+    def test_species_in_pair_by_pairs_another_isolate_of_the_same_species(self):
+        known = {"B60011": "Influenza A virus (A/duck/Hong Kong/3096/99(H6N2))"}
+        paired, problems = self.pair(
+            "B60011", self.FLU_ROW, known, hits=[],
+            pool=[hit("QQD80185.1", "Influenza A virus (A/Anhui/1/2013(H7N9))")],
+            pair_by=["organism", "strain", "taxid", "species"])
+        self.assertEqual(paired["B60011"]["source"], "QQD80185.1")
+        self.assertEqual(paired["B60011"]["pairing"], "database/species_fallback")
+        self.assertEqual(problems, [])
+
+    def test_the_species_fallback_never_crosses_a_species(self):
+        """Influenza B PA must not stand in for an influenza A core."""
+        known = {"B60011": "Influenza A virus (A/duck/Hong Kong/3096/99(H6N2))"}
+        paired, problems = self.pair(
+            "B60011", self.FLU_ROW, known, hits=[],
+            pool=[hit("BBB11111.1", "Influenza B virus (B/Lee/1940)")],
+            pair_by=["organism", "strain", "taxid", "species"])
+        self.assertEqual(paired, {})
+        self.assertEqual(len(problems), 1)
+
+    def test_an_exact_organism_beats_a_species_level_candidate(self):
+        known = {"B60011": "Influenza A virus (A/duck/Hong Kong/3096/99(H6N2))"}
+        paired, _ = self.pair(
+            "B60011", self.FLU_ROW, known, hits=[],
+            pool=[hit("OTHER.1", "Influenza A virus (A/Anhui/1/2013(H7N9))"),
+                  hit("EXACT.1", "Influenza A virus (A/duck/Hong Kong/3096/99(H6N2))")],
+            pair_by=["organism", "strain", "taxid", "species"])
+        self.assertEqual(paired["B60011"]["source"], "EXACT.1")
+        self.assertEqual(paired["B60011"]["pairing"], "database")
+
+    def test_a_genus_name_does_not_match_its_species(self):
+        """'Thogotovirus' must not collect 'Thogotovirus thogotoense'."""
+        known = {"XXL24128.1": "Thogotovirus"}
+        row = {"query": "XXL24128.1", "target": "CAB95863.1", "pident": "30.7",
+               "organism": "Influenza A virus (A/Hong Kong/156/97(H5N1))", "taxid": ""}
+        paired, problems = self.pair(
+            "XXL24128.1", row, known, hits=[],
+            pool=[hit("TTT11111.1", "Thogotovirus thogotoense")],
+            pair_by=["organism", "strain", "taxid", "species"])
+        self.assertEqual(paired, {})
+        self.assertEqual(len(problems), 1)
+
+
+class TestSpeciesToken(unittest.TestCase):
+    def test_the_strain_parenthetical_is_dropped(self):
+        self.assertEqual(
+            s006.species_token("Influenza A virus (A/duck/Hong Kong/3096/99(H6N2))"),
+            "influenza a virus")
+
+    def test_an_organism_without_one_is_itself(self):
+        self.assertEqual(s006.species_token("Bourbon virus"), "bourbon virus")
+
+    def test_empty_is_none(self):
+        self.assertIsNone(s006.species_token(""))
