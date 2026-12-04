@@ -23,11 +23,14 @@ stop cleanly when the GPU is elsewhere.
 from __future__ import annotations
 
 import shlex
+import shutil
+import time
 from pathlib import Path
 from string import ascii_uppercase
-from typing import Dict, List, Optional
+from typing import Dict, List, Mapping, Optional
 
 from .errors import PipelineError, ValidationError
+from .pdb_frame import THREE_TO_ONE
 from .external import covers, ExternalRequest, obtain_results
 from .stepbase import StepPlan, StepResult, main_for
 from .steps import step_by_number
@@ -377,6 +380,130 @@ def finished_predictions(out_dir: Path) -> set:
             for path in out_dir.rglob("*.done.txt")}
 
 
+def model_sequence(pdb: Path) -> str:
+    """The sequence a finished model actually encodes, chains joined by ``:``.
+
+    ColabFold writes no SEQRES, so the chains are read off the CA atoms in the
+    order they first appear -- which is the order of the ``:``-separated
+    segments it was handed. AlphaFold models every residue of its input rather
+    than an observed subset, so this reconstructs the input exactly and can be
+    compared to the record character for character.
+    """
+    order: List[str] = []
+    chains: Dict[str, List[str]] = {}
+    with pdb.open() as handle:
+        for line in handle:
+            if not line.startswith("ATOM") or line[12:16] != " CA ":
+                continue
+            chain = line[21]
+            if chain not in chains:
+                chains[chain] = []
+                order.append(chain)
+            chains[chain].append(
+                THREE_TO_ONE.get(line[17:20].strip().upper(), "X"))
+    return ":".join("".join(chains[c]) for c in order)
+
+
+def _finished_models(out_dir: Path) -> Dict[str, Path]:
+    """``id -> the rank_001 model`` that each done marker vouches for."""
+    models: Dict[str, Path] = {}
+    if not out_dir.exists():
+        return models
+    for marker in out_dir.rglob("*.done.txt"):
+        record_id = marker.name[: -len(".done.txt")]
+        for pattern in (f"{record_id}_unrelaxed_rank_001*.pdb",
+                        f"{record_id}_relaxed_rank_001*.pdb"):
+            found = sorted(marker.parent.glob(pattern))
+            if found:
+                models[record_id] = found[0]
+                break
+    return models
+
+
+def comparable_sequence(sequence: str) -> str:
+    """The part of a sequence a finished model can be compared against.
+
+    ColabFold drops an unknown residue rather than modelling it, so a record
+    carrying four ``X`` comes back four residues shorter. An ``X`` left in
+    either string therefore shifts the comparison out of frame and condemns a
+    perfectly good model -- and because re-folding reproduces the same
+    mismatch, such a record would be re-folded on every single resume, for
+    ever. Measured on the 2026-12 influenza run: 5 of 290 records carry an
+    ``X``, and for every one the model is exactly ``len(record) - count(X)``.
+
+    Dropping ``X`` from both sides cannot hide a changed partner, because a
+    real change moves the ordinary residues too. The chain separators are kept,
+    so a record re-split into different chains is still caught.
+    """
+    return sequence.replace("\n", "").strip().upper().replace("X", "")
+
+
+def stale_predictions(out_dir: Path,
+                      expected: Mapping[str, str]) -> Dict[str, Path]:
+    """Finished predictions whose model is not of the sequence now wanted.
+
+    ColabFold's ``<id>.done.txt`` records only that *an* id finished, and the
+    id here is the core accession. When step 006 gives a core different
+    partners the accession does not change, so the marker still matches and the
+    record is skipped -- the run folds nothing, reports success and analyses the
+    superseded model. That is not hypothetical: the 2026-12-04 re-run changed
+    the partners of three cores, and without this check all three would have
+    kept their old complexes, two of them the PB1+PB2+PB2 chimeras the whole
+    re-run existed to replace.
+
+    Comparing against the model on disk rather than a sidecar file is what lets
+    this validate predictions that were made before the check existed.
+    """
+    stale: Dict[str, Path] = {}
+    for record_id, model in sorted(_finished_models(out_dir).items()):
+        want = expected.get(record_id)
+        if want is None:
+            continue
+        try:
+            got = model_sequence(model)
+        except OSError:          # unreadable: leave the resume alone
+            log.debug("could not read %s to validate its marker", model)
+            continue
+        if comparable_sequence(got) != comparable_sequence(want):
+            stale[record_id] = model
+    return stale
+
+
+def quarantine_stale(out_dir: Path, stale: Mapping[str, Path]) -> Optional[Path]:
+    """Move a superseded prediction aside so ColabFold folds it again.
+
+    Queueing the record is not enough: ColabFold skips any job whose
+    ``<id>.done.txt`` it finds in the output directory it was given, so the
+    marker and the files it vouches for have to leave. They are moved, never
+    deleted -- a superseded model is still the evidence of what the old input
+    produced, and the run that made it took GPU hours.
+    """
+    if not stale:
+        return None
+    bucket = out_dir.parent / "superseded" / time.strftime("%Y%m%d-%H%M%S")
+    for record_id, model in sorted(stale.items()):
+        target = ensure_dir(bucket / model.parent.name)
+        for path in sorted(model.parent.glob(f"{record_id}*")):
+            shutil.move(str(path), str(target / path.name))
+    return bucket
+
+
+def _drop_stale(out_dir: Path, done: set,
+                records_by_set: Mapping[str, List[FastaRecord]]) -> set:
+    """Remove superseded ids from ``done`` so they are folded again."""
+    expected = {record.id: record.seq
+                for records in records_by_set.values() for record in records}
+    stale = stale_predictions(out_dir, expected)
+    if not stale:
+        return done
+    bucket = quarantine_stale(out_dir, stale)
+    log.warning(
+        "%d finished prediction(s) are of a sequence the run no longer asks "
+        "for, so they will be folded again; the superseded files were moved "
+        "to %s: %s", len(stale), bucket, ", ".join(sorted(stale)[:6]))
+    return done - set(stale)
+
+
 def _run_colabfold_jobs(jobs: List["tuple[Path, Path, Optional[int]]"],
                         extra: List[str]) -> None:
     """Run ``(fasta, out_dir, gpu)`` jobs, those on different GPUs at the same time."""
@@ -437,6 +564,7 @@ def _remaining_jobs(input_dir: Path, out_dir: Path, workers: int,
             already.add(record.id)
             records.append(record)
 
+    done = _drop_stale(out_dir, done, by_set)
     total = sum(len(records) for records in by_set.values())
     remaining = {name: [r for r in records if r.id not in done]
                  for name, records in by_set.items()}
@@ -495,6 +623,7 @@ def _msa_fold_jobs(input_dir: Path, out_dir: Path, workers: int,
     done = finished_predictions(out_dir)
     records_by_set = {path.stem: list(read_fasta(path))
                       for path in sorted(input_dir.glob("*.fasta"))}
+    done = _drop_stale(out_dir, done, records_by_set)
     total = sum(len(records) for records in records_by_set.values())
     remaining = {name: [r for r in records if r.id not in done]
                  for name, records in records_by_set.items()}
