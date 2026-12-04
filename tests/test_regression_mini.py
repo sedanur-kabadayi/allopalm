@@ -14,6 +14,13 @@ The fixtures are built so that the answers are known by construction:
   sequences carrying the consensus residue, so frustration tracks identity
 * column 13 (residue 17) is frustrated in both the consensus and the
   non-consensus sequences, so it does not track identity
+* u010 is missing one residue in the middle, so its pairwise alignment is two
+  blocks: palmcore 26-29 sits at polymerase 31-34, not 30-33.  The affine
+  offset step 010 used to apply got that structure wrong by one.
+
+The expected residue list is unchanged by the 2026-12 counting-space fix,
+which is the point: the reference pair here aligns in a single ungapped block,
+and where an affine offset is valid the bridge must agree with it exactly.
 """
 
 from __future__ import annotations
@@ -69,13 +76,39 @@ class TestConsensus(MiniPipelineTestCase):
         # 2 pockets x (3 complex + 3 palmcore) structures
         self.assertEqual(self.r010.counts["consensus_pockets"], 12)
 
-    def test_palmcore_residues_are_mapped_into_polymerase_numbering(self):
+    def test_step_010_keeps_each_model_in_its_own_numbering(self):
+        """s010 used to project here, with an affine offset that is wrong
+        somewhere for half of all real pairs. It projects nothing now; s011
+        does the joining."""
         rows = self.table(10, "consensus_pockets.csv")
         palm = [r for r in rows if r["model_set"] == "palmcore"]
         residues = {int(x) for r in palm for x in r["residues"].split()}
-        # palmcore column 18 maps to polymerase residue 22 (rdrp_start 5)
+        self.assertIn(18, residues)             # palmcore residue 18, as modelled
+        self.assertEqual({r["space"] for r in palm}, {"palmcore_model"})
+
+        # 22 is in this set too -- as palmcore residue 22, which is polymerase
+        # residue 26, not polymerase residue 22. The same integer naming two
+        # different residues is exactly what made the old intersection wrong,
+        # so the column says which space the numbers are in.
         self.assertIn(22, residues)
-        self.assertNotIn(18, residues)
+        complex_rows = [r for r in self.table(10, "consensus_pockets.csv")
+                        if r["model_set"] == "complex"]
+        self.assertEqual({r["space"] for r in complex_rows}, {"polymerase_model"})
+
+    def test_step_011_renames_palmcore_residues_through_the_bridge(self):
+        """palmcore 18 -> polymerase 22 and palmcore 22 -> polymerase 26."""
+        rows = {int(r["resnum"]): r for r in
+                self.table(11, "consensus_pocket_residues.csv")}
+        self.assertIn(22, rows)
+        self.assertIn(26, rows)
+        self.assertEqual(int(rows[22]["palmcore_column"]), 17)   # 0-based
+        self.assertEqual(int(rows[26]["palmcore_column"]), 21)
+
+    def test_the_space_column_says_which_numbering_a_row_is_in(self):
+        rows = self.table(10, "consensus_pockets.csv")
+        spaces = {r["model_set"]: r["space"] for r in rows}
+        self.assertEqual(spaces, {"palmcore": "palmcore_model",
+                                  "complex": "polymerase_model"})
 
 
 class TestConserved(MiniPipelineTestCase):

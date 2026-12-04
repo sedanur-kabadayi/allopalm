@@ -29,7 +29,15 @@ committed. `scripts/make_regression_fixture.py` assembles it.
             s007_complex_fasta/chain_map.tsv
             s008_parse_pockets/{fpocket,p2rank}_residues.csv
             s009_align/residue_mapping.csv
+            s009_align/pairwise_blocks.csv
             s009_align/{rdrp,palmcore}_msa.fasta
+
+**Tier 2 has never run.** The fixture has only ever been built to tier 1b, so
+``test_conserved_residue_set_is_reproduced`` has never compared anything. The
+stored ``consensus_pocket_residues.csv`` it would compare against was produced
+by the affine palmcore-to-polymerase projection that the 2026-12 counting-space
+fix removed, so it is not a valid expectation any more: rebuild the fixture
+from a run made after that fix before trusting a tier-2 pass.
 """
 
 from __future__ import annotations
@@ -63,6 +71,7 @@ def _tier2_inputs(run_dir: Path):
         run_dir / "s008_parse_pockets" / "fpocket_residues.csv",
         run_dir / "s008_parse_pockets" / "p2rank_residues.csv",
         run_dir / "s009_align" / "residue_mapping.csv",
+        run_dir / "s009_align" / "pairwise_blocks.csv",
         run_dir / "s009_align" / "rdrp_msa.fasta",
         run_dir / "s009_align" / "palmcore_msa.fasta",
     ]

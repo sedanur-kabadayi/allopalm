@@ -21,6 +21,14 @@ structure's residues.  The count of affected pairs is reported.
 
 This step also builds the two MSAs that step 011 reads, which used to be two
 ``mafft`` commands in a comment.
+
+It also writes ``pairwise_blocks.csv``: the per-residue block correspondence
+the Smith-Waterman alignment produces.  That correspondence was computed here
+all along -- ``best.aligned`` on line 100 -- and then thrown away in favour of
+four endpoints, which left the downstream steps to re-derive it with a single
+affine shift.  Half the Caliciviridae pairs are multi-block, so that shift
+misnumbered 37.8% of all palmcore residues; see ``reference_bridge`` for the
+measurement.
 """
 
 from __future__ import annotations
@@ -29,6 +37,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from .errors import PipelineError, ValidationError
+from .reference_bridge import BLOCK_FIELDS, blocks_from_aligned, blocks_to_rows
 from .stepbase import StepPlan, StepResult, main_for
 from .steps import step_by_number
 from .util import (FastaRecord, ensure_dir, get_logger, read_fasta, read_table,
@@ -44,6 +53,7 @@ IN_RDRP = "rdrp_unique.faa"
 OUT_MAPPING = "residue_mapping.csv"
 OUT_RDRP_MSA = "rdrp_msa.fasta"
 OUT_PALM_MSA = "palmcore_msa.fasta"
+OUT_BLOCKS = "pairwise_blocks.csv"
 
 MAPPING_FIELDS = [
     "sotu_id", "matched_id", "alignment_length", "identity_pct", "score",
@@ -59,7 +69,7 @@ def plan(config, paths) -> StepPlan:
                 paths.step_dir(1, create=False) / IN_PALMCORE,
                 paths.step_dir(2, create=False) / IN_RDRP],
         outputs=[step_dir / OUT_MAPPING, step_dir / OUT_RDRP_MSA,
-                 step_dir / OUT_PALM_MSA],
+                 step_dir / OUT_PALM_MSA, step_dir / OUT_BLOCKS],
         parameters={
             "pairwise_aligner": config.get("conservation.pairwise_aligner", "biopython"),
             "gap_open": config.get("conservation.gap_open", 10.0),
@@ -114,6 +124,7 @@ class _Aligner:
             prev_q, prev_t = q_end, t_end
 
         return {
+            "blocks": blocks_from_aligned(query_blocks, target_blocks),
             "core_start": int(query_blocks[0][0]) + 1,
             "core_end": int(query_blocks[-1][1]),
             "rdrp_start": int(target_blocks[0][0]) + 1,
@@ -142,6 +153,7 @@ def _align_with_water(config, paths, step_dir: Path, sotu: str, core_seq: str,
     identity = re.search(r"Identity:\s+\d+/\d+\s+\((.+?)%\)", content)
     length = re.search(r"Length:\s+(\d+)", content)
     return {
+        "blocks": [],
         "core_start": 1,
         "core_end": len(core_seq),
         "rdrp_start": None,
@@ -203,7 +215,9 @@ def run(config, paths) -> StepResult:
     aligner = _Aligner(config) if method == "biopython" else None
 
     results: List[Dict] = []
+    block_rows: List[Dict] = []
     failures: List[str] = []
+    multi_block = 0
     seen: set = set()
 
     for row in rows:
@@ -227,6 +241,12 @@ def run(config, paths) -> StepResult:
             failures.append(f"{sotu} vs {mid}")
             continue
 
+        blocks = alignment.pop("blocks", [])
+        if not blocks:
+            failures.append(f"{sotu} vs {mid} (no block map)")
+            continue
+        block_rows.extend(blocks_to_rows(sotu, mid, blocks))
+        multi_block += 1 if len(blocks) > 1 else 0
         results.append({"sotu_id": sotu, "matched_id": mid, **alignment})
 
     if not results:
@@ -252,6 +272,10 @@ def run(config, paths) -> StepResult:
                         row["matched_id"], row["core_start"])
 
     mapping_out = write_table(step_dir / OUT_MAPPING, results, fieldnames=MAPPING_FIELDS)
+    blocks_out = write_table(step_dir / OUT_BLOCKS, block_rows, fieldnames=BLOCK_FIELDS)
+    log.info("%d of %d pairs align in more than one block (%d blocks in all); "
+             "an affine palmcore-to-polymerase offset is exact only for the rest",
+             multi_block, len(results), len(block_rows))
 
     rdrp_msa = build_msa(config, rdrp_path, step_dir / OUT_RDRP_MSA)
     palm_msa = build_msa(config, palmcore_path, step_dir / OUT_PALM_MSA)
@@ -263,13 +287,15 @@ def run(config, paths) -> StepResult:
 
     return StepResult(
         inputs=[mapping_path, palmcore_path, rdrp_path],
-        outputs=[mapping_out, rdrp_msa, palm_msa],
+        outputs=[mapping_out, rdrp_msa, palm_msa, blocks_out],
         parameters={"pairwise_aligner": method,
                     "msa_aligner": config.get("conservation.aligner")},
         counts={
             "pairs_aligned": len(results),
             "pairs_failed": len(failures),
             "pairs_with_core_start_gt_1": len(offset_shifted),
+            "pairs_multi_block": multi_block,
+            "alignment_blocks": len(block_rows),
         },
         message=f"{len(results)} pairwise alignments; MSAs built",
     )

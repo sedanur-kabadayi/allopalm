@@ -18,6 +18,12 @@ Three things this step refuses to get wrong:
 * **No pseudocount.**  The information content reported per column counts only
   the residues that are there, so an invariant column shows one letter.
 
+The palmcore column -> polymerase residue number map is **read from step 011**
+(``reference_bridge.csv``) rather than recomputed.  This step used to carry its
+own copy of the affine offset ``rdrp_start + (position - core_start)``, the
+third of three; it is exact only for a palmcore that aligns to its polymerase
+in one ungapped block, which half of the Caliciviridae pairs do not.
+
 Outputs ``s013_columns.csv`` (every column), ``s013_hits.csv`` (columns passing
 the configured thresholds, ranked) and a copy of the step 012 ranking with the
 frustration annotation merged in.
@@ -34,7 +40,6 @@ from .external import ExternalRequest, obtain_results, table_covers
 from .frustration import (HIGHLY, MINIMALLY, NEUTRAL, FrustrationTable,
                           load_frustration_csv, validate_against_sequences)
 from .msa import Alignment, information_content
-from .reference_resolve import effective_reference
 from .stepbase import StepPlan, StepResult, main_for
 from .steps import step_by_number
 from .util import (FastaRecord, ensure_dir, get_logger, pct, read_table,
@@ -44,7 +49,7 @@ SPEC = step_by_number(13)
 log = get_logger(SPEC.module)
 
 IN_PALM_MSA = "palmcore_msa.fasta"
-IN_RESIDUE_MAP = "residue_mapping.csv"
+IN_BRIDGE = "reference_bridge.csv"
 IN_CONSERVED = "consensus_pocket_residues.csv"
 IN_RANKING = "pocket_region_ranking.csv"
 
@@ -82,7 +87,7 @@ def plan(config, paths) -> StepPlan:
     step_dir = paths.step_dir(SPEC.number, create=False)
     return StepPlan(
         inputs=[paths.step_dir(9, create=False) / IN_PALM_MSA,
-                paths.step_dir(9, create=False) / IN_RESIDUE_MAP,
+                paths.step_dir(11, create=False) / IN_BRIDGE,
                 paths.step_dir(11, create=False) / IN_CONSERVED,
                 paths.step_dir(12, create=False) / IN_RANKING,
                 paths.resolve(config.require("frustration.csv"))],
@@ -313,11 +318,11 @@ def obtain_frustration_csv(config, paths, step_dir: Path,
 def run(config, paths) -> StepResult:
     step_dir = paths.step_dir(SPEC.number)
     msa_path = paths.step_dir(9, create=False) / IN_PALM_MSA
-    residue_map_path = paths.step_dir(9, create=False) / IN_RESIDUE_MAP
+    bridge_path = paths.step_dir(11, create=False) / IN_BRIDGE
     conserved_path = paths.step_dir(11, create=False) / IN_CONSERVED
     ranking_path = paths.step_dir(12, create=False) / IN_RANKING
 
-    for path in (msa_path, residue_map_path, conserved_path, ranking_path):
+    for path in (msa_path, bridge_path, conserved_path, ranking_path):
         if not path.exists():
             raise PipelineError(f"s013 needs an earlier step's output: {path}")
 
@@ -341,23 +346,20 @@ def run(config, paths) -> StepResult:
                      for seq_id in alignment.ids}
 
     # -- polymerase numbering for each column ------------------------------
-    _, palm_reference_id = effective_reference(config, paths)
+    # Read, not recomputed. See the module docstring.
     column_to_resnum: Dict[int, int] = {}
-    if palm_reference_id and palm_reference_id in alignment.seqs:
-        offsets = {row["sotu_id"]: row for row in read_table(residue_map_path)}
-        row = offsets.get(palm_reference_id)
-        if row:
-            rdrp_start = int(row["rdrp_start"])
-            core_start = int(row.get("core_start") or 1)
-            for position, column in alignment.position_to_column(palm_reference_id).items():
-                column_to_resnum[column] = rdrp_start + (position - core_start)
-        else:
-            log.warning("no residue mapping for reference palmcore %r; columns "
-                        "will have no polymerase residue number",
-                        palm_reference_id)
+    for row in read_table(bridge_path):
+        try:
+            column, resnum = int(row["palm_column"]), int(row["resnum"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        column_to_resnum[column] = resnum
+    if not column_to_resnum:
+        log.warning("%s carries no palmcore column with a polymerase residue "
+                    "number; columns will not be named", bridge_path.name)
     else:
-        log.warning("the reference palmcore is not set or not in the alignment; "
-                    "columns will have no polymerase residue number")
+        log.info("%d of %d alignment columns carry a polymerase residue number",
+                 len(column_to_resnum), alignment.ncols)
 
     conserved_resnums = set()
     for row in read_table(conserved_path):
@@ -422,7 +424,7 @@ def run(config, paths) -> StepResult:
                  "residue at the configured thresholds")
 
     return StepResult(
-        inputs=[msa_path, residue_map_path, conserved_path, ranking_path,
+        inputs=[msa_path, bridge_path, conserved_path, ranking_path,
                 frustration_path],
         outputs=[columns_path, hits_path, ranking_out],
         parameters={

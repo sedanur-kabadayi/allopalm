@@ -20,6 +20,28 @@ a structure where the residue is not pocket-lining.  ``covering`` divides by
 the structures that produced at least one consensus pocket, which is the right
 denominator if those structures are missing data (a failed prediction) rather
 than genuine negatives.
+
+**The counting space changed (2026-12).**  This step used to intersect the two
+model sets in residue-number space, after step 010 had projected the palmcore
+numbers with an affine shift.  That shift is exact only for a palmcore that
+aligns to its polymerase in one ungapped block, and 102 of 199 Caliciviridae
+pairs do not, so ``set(rdrp_counts) & set(palm_counts)`` was intersecting
+integers that named different residues.  Counting now happens in **alignment
+columns** -- each model's residues go into the column space of the MSA that
+model belongs to -- and the two column spaces are joined by the single
+reference bridge in ``reference_bridge``.  Residue numbers are produced only
+at the end, from the reference polymerase's frame.
+
+Two consequences worth stating plainly, because they make the output smaller:
+
+* A palm column with no polymerase counterpart is dropped and listed in
+  ``unmapped_pocket_residues.csv`` with a reason.  It used to be given a
+  fabricated counterpart by the affine formula.
+* A residue whose conservation could not be read on one side is dropped as
+  well.  It used to be written with ``0.0`` conservation on that side, which
+  halved its ``avg_seq_conservation`` and then silently failed step 012's
+  ``min_avg_conservation`` -- a filter rejecting rows for missing data while
+  reporting them as low-conservation.
 """
 
 from __future__ import annotations
@@ -31,6 +53,7 @@ from typing import Dict, List, Optional, Set
 from .errors import PipelineError, ValidationError
 from .msa import Alignment, ColumnStats
 from .reference import frame_from_config, pick_reference
+from .reference_bridge import build_bridge
 from .reference_resolve import apply_resolved_frame
 from .reference_resolve import effective_reference
 from .stepbase import StepPlan, StepResult, main_for
@@ -42,11 +65,13 @@ log = get_logger(SPEC.module)
 
 IN_CONSENSUS = "consensus_pockets.csv"
 IN_MAPPING = "palmcore_rdrp_mapping.csv"
-IN_RESIDUE_MAP = "residue_mapping.csv"
 IN_RDRP_MSA = "rdrp_msa.fasta"
 IN_PALM_MSA = "palmcore_msa.fasta"
+IN_BLOCKS = "pairwise_blocks.csv"
 
 OUT_CSV = "consensus_pocket_residues.csv"
+OUT_UNMAPPED = "unmapped_pocket_residues.csv"
+OUT_BRIDGE = "reference_bridge.csv"
 
 FIELDS = [
     "rdrp_residue", "resnum", "amino_acid",
@@ -55,7 +80,34 @@ FIELDS = [
     "rdrp_seq_conservation", "rdrp_coverage",
     "palmcore_seq_conservation", "palmcore_coverage",
     "palmcore_column", "avg_seq_conservation",
+    # provenance: every number above is reachable from these
+    "rdrp_column", "reference_position", "reference_aa",
 ]
+
+UNMAPPED_FIELDS = ["model_set", "model_id", "item", "value", "reason"]
+
+# The bridge itself, written out so step 013 reads it instead of
+# rebuilding it: one source of truth for "which polymerase residue is
+# this palmcore column?", where there used to be three affine copies.
+BRIDGE_FIELDS = ["palm_column", "rdrp_column", "reference_position",
+                 "resnum", "reference_aa"]
+
+# Why a pocket residue did not reach the output. Each is a real loss, not a
+# rounding detail, so each is written out rather than counted and forgotten.
+REASONS = {
+    "model_not_in_msa":
+        "the model has consensus pockets but no row in its MSA",
+    "residue_beyond_sequence":
+        "the residue number is past the end of that model's sequence",
+    "palm_column_not_bridged":
+        "no polymerase counterpart: the reference palmcore is gapped there, or "
+        "the pairwise alignment left that position unmatched",
+    "no_reference_residue":
+        "the reference polymerase is gapped at that alignment column, so the "
+        "column has no residue number",
+    "one_set_only":
+        "pocket-lining in only one of the two model sets",
+}
 
 
 def plan(config, paths) -> StepPlan:
@@ -63,13 +115,17 @@ def plan(config, paths) -> StepPlan:
     return StepPlan(
         inputs=[paths.step_dir(10, create=False) / IN_CONSENSUS,
                 paths.step_dir(2, create=False) / IN_MAPPING,
-                paths.step_dir(9, create=False) / IN_RESIDUE_MAP,
                 paths.step_dir(9, create=False) / IN_RDRP_MSA,
-                paths.step_dir(9, create=False) / IN_PALM_MSA],
-        outputs=[step_dir / OUT_CSV],
+                paths.step_dir(9, create=False) / IN_PALM_MSA,
+                paths.step_dir(9, create=False) / IN_BLOCKS],
+        outputs=[step_dir / OUT_CSV, step_dir / OUT_UNMAPPED,
+                 step_dir / OUT_BRIDGE],
         parameters={
             "coverage_denominator": config.get("conservation.coverage_denominator",
                                                "fixed"),
+            # see s010: bumped when the counting space changes, so --resume
+            # cannot serve a table built by the affine version.
+            "counting_space": "alignment_columns_v2",
             "reference": {
                 "species_string": config.get("reference.species_string", None),
                 "rdrp_accession": config.get("reference.rdrp_accession", None),
@@ -102,9 +158,37 @@ def reference_records(mapping_rows: List[Dict]) -> List[FastaRecord]:
     return list(records.values())
 
 
-def pocket_residue_counts(rows: List[Dict], model_set: str) -> "tuple[Counter, Set[str]]":
-    """How many structures of this set show each residue in any consensus pocket."""
+def _reject_projected_table(rows: List[Dict], path: Path) -> None:
+    """Refuse an s010 table from before the counting space changed.
+
+    Step 010 used to write palmcore residues already projected into polymerase
+    numbering; such a table has no ``space`` column.  Reading one here would
+    treat projected numbers as model-local positions -- wrong, and silently so.
+    Five bugs in this pipeline have now been a fresh step reading a stale
+    artefact, so this one is checked rather than assumed.
+    """
+    if rows and "space" not in rows[0]:
+        raise ValidationError(
+            f"{path.name} was written by a version of step 010 that projected "
+            "palmcore residues into polymerase numbering with an affine offset. "
+            "Step 011 counts in alignment columns now and needs each model's own "
+            "numbering. Re-run step 010 with `--from 10` and no --resume."
+        )
+
+
+def pocket_columns(rows: List[Dict], model_set: str, alignment,
+                   unmapped: List[Dict]) -> "tuple[Counter, Set[str]]":
+    """How many structures of this set show each **alignment column** in a pocket.
+
+    A model's residue number is its 1-based position in the sequence the MSA
+    holds for that model, so the column is a lookup and not a projection.  That
+    identity is not an assumption: ``tests/test_reference_bridge.py`` checks it
+    against fpocket's own RESNAME for every pocket residue of a run.
+
+    A column is counted once per structure however many of its pockets cover it.
+    """
     counts: Counter = Counter()
+    models: Set[str] = set()
     per_model: Dict[str, Set[int]] = {}
     for row in rows:
         if row.get("model_set") != model_set:
@@ -112,9 +196,46 @@ def pocket_residue_counts(rows: List[Dict], model_set: str) -> "tuple[Counter, S
         model_id = row.get("model_id", "")
         residues = {int(r) for r in (row.get("residues") or "").split() if r.isdigit()}
         per_model.setdefault(model_id, set()).update(residues)
-    for residues in per_model.values():
-        counts.update(residues)
-    return counts, set(per_model)
+
+    for model_id, residues in sorted(per_model.items()):
+        if model_id not in alignment.seqs:
+            unmapped.append({"model_set": model_set, "model_id": model_id,
+                             "item": "model", "value": len(residues),
+                             "reason": "model_not_in_msa"})
+            continue
+        position_to_column = alignment.position_to_column(model_id)
+        models.add(model_id)
+        columns: Set[int] = set()
+        for resnum in sorted(residues):
+            column = position_to_column.get(resnum)
+            if column is None:
+                unmapped.append({"model_set": model_set, "model_id": model_id,
+                                 "item": "resnum", "value": resnum,
+                                 "reason": "residue_beyond_sequence"})
+                continue
+            columns.add(column)
+        counts.update(columns)
+    return counts, models
+
+
+def bridge_palm_columns(palm_counts: Counter, bridge,
+                        unmapped: List[Dict]) -> Counter:
+    """Palm-MSA columns -> rdrp-MSA columns, through the reference pair.
+
+    A column the bridge does not reach is dropped and recorded.  The affine
+    formula this replaced reached every column, including the ones the pairwise
+    aligner had declined to match.
+    """
+    out: Counter = Counter()
+    for palm_column, count in palm_counts.items():
+        rdrp_column = bridge.rdrp_column_for_palm(palm_column)
+        if rdrp_column is None:
+            unmapped.append({"model_set": "palmcore", "model_id": "",
+                             "item": "palm_column", "value": palm_column,
+                             "reason": "palm_column_not_bridged"})
+            continue
+        out[rdrp_column] = count
+    return out
 
 
 def core_chain(paths, model_set: str = "complex", default: str = "A") -> str:
@@ -156,45 +277,19 @@ def run(config, paths) -> StepResult:
     step_dir = paths.step_dir(SPEC.number)
     consensus_path = paths.step_dir(10, create=False) / IN_CONSENSUS
     mapping_path = paths.step_dir(2, create=False) / IN_MAPPING
-    residue_map_path = paths.step_dir(9, create=False) / IN_RESIDUE_MAP
     rdrp_msa_path = paths.step_dir(9, create=False) / IN_RDRP_MSA
     palm_msa_path = paths.step_dir(9, create=False) / IN_PALM_MSA
-    for path in (consensus_path, mapping_path, residue_map_path,
-                 rdrp_msa_path, palm_msa_path):
+    blocks_path = paths.step_dir(9, create=False) / IN_BLOCKS
+    for path in (consensus_path, mapping_path,
+                 rdrp_msa_path, palm_msa_path, blocks_path):
         if not path.exists():
             raise PipelineError(f"s011 needs an earlier step's output: {path}")
 
     consensus_rows = read_table(consensus_path)
     mapping_rows = read_table(mapping_path)
+    _reject_projected_table(consensus_rows, consensus_path)
 
-    rdrp_counts, rdrp_models = pocket_residue_counts(consensus_rows, "complex")
-    palm_counts, palm_models = pocket_residue_counts(consensus_rows, "palmcore")
-    if not rdrp_counts or not palm_counts:
-        raise ValidationError(
-            "consensus pockets are missing for one of the two model sets "
-            f"(complex: {len(rdrp_models)} structures, "
-            f"palmcore: {len(palm_models)} structures). "
-            "Step 011 intersects the two, so both are required."
-        )
-
-    common = set(rdrp_counts) & set(palm_counts)
-    if not common:
-        raise ValidationError(
-            "no residue is pocket-lining in both the complex and the palmcore "
-            "models; the two numbering frames are probably not aligned"
-        )
-    log.info("%d residue(s) pocket-lining in both model sets", len(common))
-
-    n_rdrp = _structure_totals(config, paths, "complex", len(rdrp_models))
-    n_palm = _structure_totals(config, paths, "palmcore", len(palm_models))
-    log.info("denominators (%s): complex %d, palmcore %d",
-             config.get("conservation.coverage_denominator", "fixed"), n_rdrp, n_palm)
-    if n_palm > len(palm_models):
-        log.info("%d of %d palmcore structures produced no consensus pocket; with "
-                 "coverage_denominator 'fixed' they count as negatives",
-                 n_palm - len(palm_models), n_palm)
-
-    # -- reference sequences and the numbering frame -----------------------
+    # -- the alignments and the reference, before anything is counted -------
     rdrp_alignment = Alignment.load(rdrp_msa_path)
     palm_alignment = Alignment.load(palm_msa_path)
 
@@ -229,79 +324,148 @@ def run(config, paths) -> StepResult:
             f"{palm_msa_path.name} ({len(palm_alignment)} sequences)"
         )
 
-    palm_offsets = {row["sotu_id"]: row for row in read_table(residue_map_path)}
-    if palm_reference_id not in palm_offsets:
-        raise ValidationError(
-            f"no residue mapping for reference.palmcore_id {palm_reference_id!r}; "
-            "step 009 did not align it to a polymerase"
-        )
-    palm_row = palm_offsets[palm_reference_id]
-    palm_rdrp_start = int(palm_row["rdrp_start"])
-    palm_core_start = int(palm_row.get("core_start") or 1)
-    log.info("palmcore reference %s maps to polymerase residue %d onwards",
-             palm_reference_id, palm_rdrp_start)
+    bridge = build_bridge(palm_alignment=palm_alignment,
+                          rdrp_alignment=rdrp_alignment,
+                          blocks_path=blocks_path,
+                          palm_reference_id=palm_reference_id,
+                          rdrp_reference_id=reference.id)
 
-    # -- per-column conservation -------------------------------------------
+    # -- count in each set's own column space, then join --------------------
+    unmapped: List[Dict] = []
+    rdrp_counts, rdrp_models = pocket_columns(consensus_rows, "complex",
+                                              rdrp_alignment, unmapped)
+    palm_raw, palm_models = pocket_columns(consensus_rows, "palmcore",
+                                           palm_alignment, unmapped)
+    if not rdrp_counts or not palm_raw:
+        raise ValidationError(
+            "consensus pockets are missing for one of the two model sets "
+            f"(complex: {len(rdrp_models)} structures, "
+            f"palmcore: {len(palm_models)} structures). "
+            "Step 011 intersects the two, so both are required."
+        )
+    palm_counts = bridge_palm_columns(palm_raw, bridge, unmapped)
+    log.info("pocket columns: complex %d, palmcore %d (%d of them bridged)",
+             len(rdrp_counts), len(palm_raw), len(palm_counts))
+
+    common = set(rdrp_counts) & set(palm_counts)
+    for column in sorted(set(rdrp_counts) ^ set(palm_counts)):
+        unmapped.append({
+            "model_set": "complex" if column in rdrp_counts else "palmcore",
+            "model_id": "", "item": "rdrp_column", "value": column,
+            "reason": "one_set_only"})
+    if not common:
+        raise ValidationError(
+            "no alignment column is pocket-lining in both the complex and the "
+            "palmcore models. The reference bridge covers "
+            f"{bridge.n_bridged} of {bridge.n_reference_core_positions} reference "
+            "palmcore positions; check that step 009 aligned the reference pair."
+        )
+    log.info("%d alignment column(s) pocket-lining in both model sets", len(common))
+
+    n_rdrp = _structure_totals(config, paths, "complex", len(rdrp_models))
+    n_palm = _structure_totals(config, paths, "palmcore", len(palm_models))
+    log.info("denominators (%s): complex %d, palmcore %d",
+             config.get("conservation.coverage_denominator", "fixed"), n_rdrp, n_palm)
+    if n_palm > len(palm_models):
+        log.info("%d of %d palmcore structures produced no consensus pocket; with "
+                 "coverage_denominator 'fixed' they count as negatives",
+                 n_palm - len(palm_models), n_palm)
+
+    # -- name the columns, in the reference polymerase's own numbering ------
     rdrp_stats = rdrp_alignment.all_column_stats()
     palm_stats = palm_alignment.all_column_stats()
+    reference_column_to_position = {
+        column: position
+        for position, column in rdrp_alignment.position_to_column(reference.id).items()
+    }
 
-    rdrp_resnum_to_column = rdrp_alignment.resnum_to_column(reference.id, frame)
-    palm_position_to_column = palm_alignment.position_to_column(palm_reference_id)
+    bridge_rows = []
+    for palm_column, rdrp_column in sorted(bridge.palm_to_rdrp.items()):
+        position = reference_column_to_position.get(rdrp_column)
+        bridge_rows.append({
+            "palm_column": palm_column,
+            "rdrp_column": rdrp_column,
+            "reference_position": position if position is not None else "",
+            "resnum": frame.resnum(position - 1) if position is not None else "",
+            "reference_aa": reference.seq[position - 1].upper() if position is not None else "",
+        })
 
     chain = core_chain(paths)
     results: List[Dict] = []
-    for resnum in sorted(common):
-        column = rdrp_resnum_to_column.get(resnum)
-        if column is not None:
-            stats = rdrp_stats[column]
-            rdrp_conservation, amino_acid, rdrp_coverage = (
-                stats.identity_pct, stats.consensus, stats.coverage)
-        else:
-            rdrp_conservation, amino_acid, rdrp_coverage = 0.0, "-", 0
+    for column in sorted(common):
+        position = reference_column_to_position.get(column)
+        if position is None:
+            unmapped.append({"model_set": "both", "model_id": "",
+                             "item": "rdrp_column", "value": column,
+                             "reason": "no_reference_residue"})
+            continue
+        resnum = frame.resnum(position - 1)
+        palm_column = bridge.rdrp_to_palm.get(column)
 
-        # polymerase residue -> position in the palmcore reference
-        palm_position = resnum - palm_rdrp_start + palm_core_start
-        palm_column = palm_position_to_column.get(palm_position)
-        if palm_column is not None:
-            palm_stat = palm_stats[palm_column]
-            palm_conservation, palm_coverage = palm_stat.identity_pct, palm_stat.coverage
-        else:
-            palm_conservation, palm_coverage = 0.0, 0
+        stats = rdrp_stats[column]
+        rdrp_conservation, amino_acid, rdrp_coverage = (
+            stats.identity_pct, stats.consensus, stats.coverage)
+        palm_stat = palm_stats[palm_column]
+        palm_conservation, palm_coverage = palm_stat.identity_pct, palm_stat.coverage
 
         results.append({
             "rdrp_residue": f"{chain}_{resnum}",
             "resnum": resnum,
             "amino_acid": amino_acid,
-            "rdrp_pocket_freq": rdrp_counts[resnum],
-            "rdrp_pocket_pct": pct(rdrp_counts[resnum], n_rdrp),
-            "palmcore_pocket_freq": palm_counts[resnum],
-            "palmcore_pocket_pct": pct(palm_counts[resnum], n_palm),
+            "rdrp_pocket_freq": rdrp_counts[column],
+            "rdrp_pocket_pct": pct(rdrp_counts[column], n_rdrp),
+            "palmcore_pocket_freq": palm_counts[column],
+            "palmcore_pocket_pct": pct(palm_counts[column], n_palm),
             "rdrp_seq_conservation": rdrp_conservation,
             "rdrp_coverage": rdrp_coverage,
             "palmcore_seq_conservation": palm_conservation,
             "palmcore_coverage": palm_coverage,
-            "palmcore_column": palm_column if palm_column is not None else "",
+            "palmcore_column": palm_column,
             "avg_seq_conservation": round((rdrp_conservation + palm_conservation) / 2, 1),
+            "rdrp_column": column,
+            "reference_position": position,
+            "reference_aa": reference.seq[position - 1].upper(),
         })
 
+    if not results:
+        raise ValidationError(
+            f"{len(common)} column(s) are pocket-lining in both model sets, but "
+            "the reference polymerase is gapped at every one of them, so none "
+            f"can be given a residue number. See {OUT_UNMAPPED}."
+        )
+
     out_path = write_table(step_dir / OUT_CSV, results, fieldnames=FIELDS)
+    unmapped_path = write_table(step_dir / OUT_UNMAPPED, unmapped,
+                                fieldnames=UNMAPPED_FIELDS)
+    bridge_path = write_table(step_dir / OUT_BRIDGE, bridge_rows,
+                              fieldnames=BRIDGE_FIELDS)
     log.info("wrote %d residues to %s", len(results), out_path.name)
+    by_reason = Counter(row["reason"] for row in unmapped)
+    for reason, n in by_reason.most_common():
+        log.info("  not carried through: %d x %s -- %s", n, reason,
+                 REASONS.get(reason, ""))
 
     return StepResult(
-        inputs=[consensus_path, mapping_path, residue_map_path,
-                rdrp_msa_path, palm_msa_path],
-        outputs=[out_path],
+        inputs=[consensus_path, mapping_path,
+                rdrp_msa_path, palm_msa_path, blocks_path],
+        outputs=[out_path, unmapped_path, bridge_path],
         parameters={
             "reference_polymerase": reference.id,
             "reference_palmcore": palm_reference_id,
             "numbering_frame": frame.describe(),
+            "reference_bridge": bridge.describe(),
+            "counting_space": "alignment_columns_v2",
             "n_rdrp_denominator": n_rdrp,
             "n_palm_denominator": n_palm,
         },
         counts={
             "residues_common": len(results),
+            "columns_common": len(common),
             "complex_structures_with_pockets": len(rdrp_models),
             "palmcore_structures_with_pockets": len(palm_models),
+            "bridged_reference_positions": bridge.n_bridged,
+            "unmapped_items": len(unmapped),
+            **{f"unmapped_{k}": v for k, v in sorted(by_reason.items())},
         },
         message=f"{len(results)} residues pocket-lining in both model sets",
     )

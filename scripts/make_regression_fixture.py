@@ -19,6 +19,7 @@ TIER 2 -- the whole 010 -> 012 chain. Add:
         --p2rank-palmcore p2rank_palmcore_residues.csv \\
         --mapping palmcore_rdrp_mapping.xlsx \\
         --residue-mapping residue_mapping.csv \\
+        --pairwise-blocks pairwise_blocks.csv \\
         --rdrp-msa rdrp_39_msa.fasta \\
         --palmcore-msa palmcore_72_msa.fasta
 
@@ -54,7 +55,7 @@ FIXTURES = Path(__file__).resolve().parent.parent / "tests" / "data" / "coronavi
 #: tier 2 needs all of these *in addition to* --mapping, which is useful on
 #: its own (tier 1b: the numbering frame).
 TIER2 = ("fpocket", "fpocket_palmcore", "p2rank", "p2rank_palmcore",
-         "residue_mapping", "rdrp_msa", "palmcore_msa")
+         "residue_mapping", "pairwise_blocks", "rdrp_msa", "palmcore_msa")
 
 
 def strip_model_id(pdb: str) -> str:
@@ -153,6 +154,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     tier2.add_argument("--p2rank", type=Path)
     tier2.add_argument("--p2rank-palmcore", type=Path)
     tier2.add_argument("--residue-mapping", type=Path)
+    tier2.add_argument("--pairwise-blocks", type=Path,
+                       help="s009 pairwise_blocks.csv (the per-residue block map)")
     tier2.add_argument("--rdrp-msa", type=Path)
     tier2.add_argument("--palmcore-msa", type=Path)
 
@@ -251,6 +254,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 row["core_start"] = 1
         write_table(run / "s009_align" / "residue_mapping.csv", residue_rows,
                     fieldnames=list(residue_rows[0].keys()))
+        shutil.copy2(args.pairwise_blocks, run / "s009_align" / "pairwise_blocks.csv")
         shutil.copy2(args.rdrp_msa, run / "s009_align" / "rdrp_msa.fasta")
         shutil.copy2(args.palmcore_msa, run / "s009_align" / "palmcore_msa.fasta")
 

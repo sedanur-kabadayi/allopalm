@@ -17,3 +17,7 @@ venv/
 
 # real run data: research results, kept out of the public repo
 /tests/data/coronavirus/
+
+# research output, kept out of the public repo
+/analysis/
+/REVIEW_FOR_GEMINI.md
