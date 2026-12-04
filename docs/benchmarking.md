@@ -152,38 +152,89 @@ report overlap with motif C separately, or score Palm I on the non-catalytic sub
 Run allopalm on each family that has residue-level palm ground truth, and ask: do the
 top-ranked conserved regions land on the known allosteric site more often than chance?
 
-**Worked example already in hand — Caliciviridae.** Reference structure `8TUF` chain A
-(norovirus GII, BFF46955.1); numbering verified as standard norovirus RdRp numbering because
-motif C GDD falls at 342–344. Output is three regions, 13 residues:
+> **WITHDRAWN 2026-12-04.** The Caliciviridae worked example below was the
+> project's only site-recovery result, and it does not survive the
+> counting-space fix (`ab6f447`). It is kept in full, struck through, because a
+> withdrawn claim that is deleted cannot be audited.
+
+**Worked example — Caliciviridae — WITHDRAWN.** Reference structure `8TUF`
+chain A (norovirus GII, BFF46955.1); numbering verified as standard norovirus
+RdRp numbering because motif C GDD falls at 342–344.
+
+~~Output is three regions, 13 residues:~~
 
 | rank | range | residues | score |
 |---|---|---|---|
-| 1 | A_165–168 | L K D E | 50.5 |
-| 2 | A_113–127 | L T S G K | 43.4 |
-| 3 | A_299–303 | P S G P | 39.6 |
+| ~~1~~ | ~~A_165–168~~ | ~~L K D E~~ | ~~50.5~~ |
+| ~~2~~ | ~~A_113–127~~ | ~~L T S G K~~ | ~~43.4~~ |
+| ~~3~~ | ~~A_299–303~~ | ~~P S G P~~ | ~~39.6~~ |
 
-Ground truth: human norovirus GII Site-B / NAF2 pocket, PDB `4LQ3`, ligand `20V` (PPNDS),
-25 contact residues: 166, 167, 168, 323–326, 352–354, 357, 392, 406, 407, 410, 411, 413,
-414, 419, 439, 443, 446, 504, 507, 510.
+~~**The rank-1 region contains 166, 167 and 168 — three genuine Site-B
+contacts.** Against the 274-residue scorable pool: K = 7, n = 4, hits = 3,
+P = 4.1 × 10⁻⁵, precision 0.75.~~
 
-**The rank-1 region contains 166, 167 and 168 — three genuine Site-B contacts.**
+**Why it is withdrawn.** Steps 010, 011 and 013 projected palmcore residue
+numbers into polymerase numbering with a single affine shift, and step 011 then
+intersected the two model sets in that fabricated space. The shift is exact
+only for a palmcore that aligns to its polymerase in one ungapped block; 102 of
+the 199 Caliciviridae pairs are not, and the shift misnumbers 37.8% of the
+palmcore residues in the aligned span. **The three residues that made the
+claim — 166, 167, 168 — were put in the rank-1 region by that error.**
 
-Computed against the actual scorable pool (274 residues carrying a resnum in
-`s011_conserved/consensus_pocket_residues.csv`, spanning 1–392):
+### B1 as it actually stands, after the fix
 
-| comparison | K | n | hits | P(X ≥ k), hypergeometric |
+Same run, same inputs, steps 010 → 012 recomputed. 274 residues / 3 regions
+becomes 101 residues / 8:
+
+| rank | range | residues | score |
+|---|---|---|---|
+| 1 | A_300–309 | S G P T S N | 72.3 |
+| 2 | A_113–127 | L T S G K | 64.9 |
+| 3 | A_341–344 | Y G D D | 62.1 |
+| 4 | A_242–247 | D Y W D | 59.8 |
+| 5 | A_374 | K | 52.2 |
+| 6 | A_217 | V | 51.6 |
+| 7 | A_391 | L | 45.4 |
+| 8 | A_165–183 | L K K K R L | 44.6 |
+
+Against the same ground truth (4LQ3 ligand `20V`, 25 Site-B contacts; 8 of them
+inside the new 101-residue pool, which spans 93–446):
+
+| comparison | K | n | hits | P(X ≥ k) |
 |---|---|---|---|---|
-| rank-1 region vs human noro 4LQ3 | 7 | 4 | 3 | **4.1 × 10⁻⁵** |
-| rank-1 region vs murine noro 4O4R | 9 | 4 | 2 | 5.6 × 10⁻³ |
-| rank-1 region vs union of both | 13 | 4 | 3 | 3.3 × 10⁻⁴ |
-| all 3 regions vs human noro 4LQ3 | 7 | 13 | 3 | 2.6 × 10⁻³ |
+| rank-1 region vs human noro 4LQ3 | 8 | 6 | 0 | 1 |
+| all 8 regions vs human noro 4LQ3 | 8 | 28 | 1 (res 166) | 0.93 |
 
-Precision of the rank-1 region = 3/4 = **0.75**. Jaccard = 0.115. Recall = 0.12.
+**There is no site-recovery signal against Site-B.** Recall of the drawable set
+falls from 3/7 to 1/8. This is the primary claim, and it is gone.
 
-Note `K = 7`, not 25: **only 7 of the 25 Site-B contacts fall inside allopalm's scorable
-window at all**, because the palmcore region stops at 392 and much of Site-B sits in the
-thumb beyond it. Of the seven it could have found, it put three in its top four. This is the
-honest framing — and it is a stronger result than the raw recall suggests.
+Two things make this a corrected method rather than a broken one, and both are
+independent of the numbering the bug corrupted:
+
+1. **Deposited-structure druggability.** fpocket on 8TUF chain A finds one
+   genuinely druggable cavity (pocket #1, druggability 0.990, 945 Å³, 28 of the
+   491 modelled residues). The consensus set's overlap with it:
+
+   | | residues | in pocket #1 | enrichment over 5.7% baseline | P |
+   |---|---|---|---|---|
+   | before | 274 | 27 (9.9%) | 1.7× | 1.1 × 10⁻⁶ |
+   | after | 101 | 24 (23.8%) | 4.2× | 3.1 × 10⁻¹⁴ |
+
+   The output lost 63% of its rows and kept 24 of those 27. Ranks 1 and 2 both
+   sit in that cavity (2/6 and 5/5).
+
+2. **The catalytic motif, as a positive control.** A palm-domain method that
+   cannot find the catalytic aspartate triad is not working. The affine version
+   never reported it in either family. After the fix it is Caliciviridae rank 3
+   (`A_341–344`, Y-**GDD**) and Orthomyxoviridae rank 2 (`C_443–446`, S-**SDD**,
+   up from rank 3 at a much narrower score spread).
+
+**What this means for B1.** Only 8 of the 25 Site-B contacts are inside
+allopalm's scorable window at all: Site-B is largely a *thumb* site and this is
+a palm-domain method. The withdrawn result read a palm-edge coincidence as
+recovery of a thumb pocket. B1 therefore needs a family whose ground-truth site
+is genuinely in the palm, which is what priority 1 below already is. Until one
+of those runs, **allopalm has no validated site-recovery claim.**
 
 **Targets to run.** Ranked by strength of ground truth:
 
@@ -194,7 +245,7 @@ honest framing — and it is a stronger result than the raw recall suggests.
 | 3 | **Paramyxoviridae / Pneumoviridae** | MeV + NiV ERDRP-0519, RSV compound-22 | genuine palm-subdomain pockets, recent cryo-EM |
 | 4 | **Picornaviridae** | CVB3 template channel, polio Interface I | weaker: part kinetic-only |
 | 5 | Coronaviridae | nsp12 NiRAN–palm interface, 3 residues | thin ground truth |
-| — | *Caliciviridae* | *done* | *keep as the worked example* |
+| 0 | **Caliciviridae** | Site-B, but only 8 of 25 contacts are in the palm window | re-run: the published result was withdrawn 2026-12-04, and Site-B may simply be out of scope for a palm method |
 
 **Orthomyxoviridae is not a benchmark target** — the curated table has no residue-level
 allosteric site for influenza polymerase (the one influenza row is a PA-surface svRNA
