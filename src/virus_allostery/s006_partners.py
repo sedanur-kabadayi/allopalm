@@ -388,6 +388,16 @@ def run(config, paths) -> StepResult:
             f"({layout}) is right for this family."
         )
 
+    rows, duplicate_problems = _reject_duplicate_partners(rows)
+    if duplicate_problems:
+        rejected = {p["core_id"] for p in duplicate_problems}
+        fasta_records = [f for f in fasta_records
+                         if f.id.split("|")[0] not in rejected]
+        for problem in duplicate_problems:
+            log.warning("core %s: %s", problem["core_id"], problem["issue"])
+        log_rows.extend(duplicate_problems)
+        counts["cores_with_duplicate_partners"] = len(duplicate_problems)
+
     # a core is only usable downstream if every partner was found for it
     per_core: Dict[str, set] = defaultdict(set)
     for row in rows:
@@ -500,10 +510,23 @@ def _length_ok(partner: Dict, length: int) -> bool:
 
 
 def _annotation_ok(partner: Dict, hit: Hit) -> bool:
+    """Whether a candidate's annotation lets it stand in for this partner.
+
+    ``exclude_annotation_any`` is checked first and independently of
+    ``require_annotation_any``, because a record can carry the right subunit
+    name and still be unusable, and the exclusion is the stronger statement.
+    The ``search:`` section has screened "partial", "hypothetical" and
+    "putative" out of the polymerase hits from the beginning; partner specs had
+    no such key, so a record NCBI itself labels a guess could be folded as a
+    cofactor without anything objecting.
+    """
+    text = f"{hit.annotation} {hit.theader}".lower()
+    banned = partner.get("exclude_annotation_any") or []
+    if any(str(k).lower() in text for k in banned):
+        return False
     keywords = partner.get("require_annotation_any") or []
     if not keywords:
         return True
-    text = f"{hit.annotation} {hit.theader}".lower()
     return any(str(k).lower() in text for k in keywords)
 
 
@@ -563,6 +586,68 @@ def _index_candidates(records: Sequence[Hit], partner: Dict,
     return index
 
 
+#: Above this ungapped identity, two partners of one core are the same protein.
+#: Different subunits of one polymerase are not similar to each other: across
+#: the nine sound influenza complexes of the 2026-12 run PA and PB2 agreed on
+#: 4.9-7.4% of positions, which is background. 80 leaves that untouched while
+#: catching the 98-100% case a mis-annotated pool record produces.
+SAME_PROTEIN_PCT = 80.0
+
+
+def _ungapped_identity_pct(a: str, b: str) -> float:
+    """Percent identity over the overlap, without aligning.
+
+    What this guards against are near-duplicates of one another, which match
+    position for position from residue 1; a real alignment would cost more and
+    change nothing. Two genuinely different subunits score at background, which
+    is all the comparison has to distinguish.
+    """
+    n = min(len(a), len(b))
+    if not n:
+        return 0.0
+    return 100.0 * sum(1 for i in range(n) if a[i] == b[i]) / n
+
+
+def _reject_duplicate_partners(rows: List[Dict]) -> Tuple[List[Dict], List[Dict]]:
+    """Drop cores whose partners turned out to be one protein under two names.
+
+    Such a core cannot be assembled into the heterotrimer it claims to be, so it
+    is refused here rather than folded. ColabFold does not reject the model: it
+    returns one with ipTM around 0.25, and the pockets found in it then reach
+    the consensus like any other. Leaving the core incomplete routes it through
+    the same path as one whose partner was never found at all.
+
+    This is a backstop, not the fix -- it catches the mis-annotation whatever
+    produced it, including a database whose labels are simply wrong.
+    """
+    by_core: Dict[str, List[Dict]] = defaultdict(list)
+    for row in rows:
+        by_core[row["core_id"]].append(row)
+
+    bad: Dict[str, str] = {}
+    for core_id, group in sorted(by_core.items()):
+        for i in range(len(group)):
+            for j in range(i + 1, len(group)):
+                one, two = group[i], group[j]
+                pct = _ungapped_identity_pct(one["sequence"], two["sequence"])
+                if pct >= SAME_PROTEIN_PCT:
+                    bad[core_id] = (
+                        f"partners {one['partner']} ({one['source_accession']}) "
+                        f"and {two['partner']} ({two['source_accession']}) are "
+                        f"{pct:.0f}% identical, so they are one protein under two "
+                        "accessions rather than two subunits; one of the records "
+                        "is mis-annotated. This core is left out of s007"
+                    )
+                    break
+            if core_id in bad:
+                break
+
+    kept = [r for r in rows if r["core_id"] not in bad]
+    problems = [{"partner": "*", "core_id": c, "issue": m}
+                for c, m in sorted(bad.items())]
+    return kept, problems
+
+
 def _pair_segmented(hits: Sequence[Hit], core_rows: Dict[str, Dict],
                     identities: Dict[str, Tuple[str, Optional[str]]],
                     partner: Dict, name: str,
@@ -613,8 +698,11 @@ def _pair_segmented(hits: Sequence[Hit], core_rows: Dict[str, Dict],
         keep = partner.get("keep", "best_evalue")
         if source == "database":
             # Pool records carry no alignment, so an e-value ordering would be
-            # arbitrary; take the longest, which is the least truncated.
-            keep = "longest"
+            # arbitrary. It must not be "longest" either: that rule hands the
+            # slot to any mis-annotated record of a longer protein that shares
+            # the pool. Take the record of typical length for its own pool --
+            # see selection._pick_typical_length for the case that forced this.
+            keep = "typical_length"
         best = pick_representative(candidates, keep)
         provenance = source
         if matched_key and matched_key.startswith("species:"):

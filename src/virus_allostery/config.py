@@ -351,6 +351,12 @@ def validate(config: Config) -> None:
             if partner.get("query_fasta") and partner.get("query_chain"):
                 e.append(f"{where}: give query_fasta or query_chain, not both")
             _check_range(e, partner.get("length_range"), f"{where}.length_range")
+            for key in ("require_annotation_any", "exclude_annotation_any"):
+                words = partner.get(key)
+                if words is not None and (
+                        not isinstance(words, list)
+                        or any(not isinstance(w, str) for w in words)):
+                    e.append(f"{where}.{key} must be a list of strings")
             if layout in PAIRED_BY_ORGANISM:
                 pair_by = partner.get("pair_by", ["organism", "strain", "taxid"])
                 if not isinstance(pair_by, list) or not pair_by:

@@ -202,6 +202,36 @@ def _keep_sort_key(hit: Hit, keep: str, length_of: Optional[Callable[[Hit], int]
     return (hit.evalue, -hit.bits, hit.target)
 
 
+def _pick_typical_length(hits: Sequence[Hit],
+                         length_of: Optional[Callable[[Hit], int]] = None) -> Hit:
+    """The record whose length is closest to the median of its group.
+
+    For records that were never aligned to anything -- a candidate pool read
+    straight out of the database -- length is the only evidence of whether a
+    record is the protein its annotation claims. ``longest`` is the wrong rule
+    there, because a mis-annotated record of a *different, longer* protein wins
+    outright. That is not hypothetical: the 2026-12 influenza run paired both
+    *Isavirus salaris* cores with ``CAD55812.1``, a 722 aa record deposited as
+    "RNA-directed RNA polymerase subunit P3" that is 98-100% identical to the
+    whole ISAV PB2 cluster, while every genuine ISAV PA in the pool is 566-578
+    aa. Longest-wins selected precisely the contaminant, and both complexes
+    folded at ipTM 0.25 as PB1+PB2+PB2.
+
+    A median is robust to that: one outlier among forty cannot move it, so the
+    record chosen is a typical member of its own pool. It also keeps what made
+    ``longest`` attractive, since truncated "partial" entries sit *below* the
+    median and so do not win either.
+    """
+    get_len = length_of or (lambda h: h.tlen)
+    lengths = sorted(get_len(h) for h in hits)
+    n = len(lengths)
+    median = (lengths[n // 2] if n % 2
+              else (lengths[n // 2 - 1] + lengths[n // 2]) / 2.0)
+    return sorted(hits, key=lambda h: (abs(get_len(h) - median),
+                                       0 if h.is_refseq else 1,
+                                       h.target))[0]
+
+
 def pick_representative(hits: Sequence[Hit], keep: str,
                         length_of: Optional[Callable[[Hit], int]] = None) -> Hit:
     """The representative of a group of equivalent hits.
@@ -210,6 +240,8 @@ def pick_representative(hits: Sequence[Hit], keep: str,
     ``first_refseq``: between two otherwise equal records the curated one is
     the better representative.
     """
+    if keep == "typical_length":
+        return _pick_typical_length(hits, length_of)
     ordered = sorted(hits, key=lambda h: _keep_sort_key(h, keep, length_of))
     best_key = _keep_sort_key(ordered[0], keep, length_of)
     tied = [h for h in ordered

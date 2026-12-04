@@ -298,11 +298,19 @@ Orthomyxoviridae:
   polyprotein_cleaved: true
   require_annotation_any: ["PB1", "polymerase basic 1", "RNA-dependent RNA polymerase"]
   partners:
+    # exclude_annotation_any drops truncated and evidence-free records before a
+    # partner is chosen. "putative" is deliberately NOT excluded here although
+    # the search: section excludes it: many genuine orthomyxovirus cofactors are
+    # deposited as "putative PA protein" / "putative RNA polymerase PB2
+    # subunit", and dropping them would recreate the unreachable-cofactor bug
+    # that 550ee1e fixed. The same-protein guard in s006 is the real backstop.
     - {name: PA, copies: 1, length_range: [500, 830],
        require_annotation_any: ["PA", "P3", "polymerase acidic"],
+       exclude_annotation_any: ["partial", "hypothetical"],
        pair_by: [organism, strain, taxid, species]}
     - {name: PB2, copies: 1, length_range: [650, 830],
        require_annotation_any: ["PB2", "polymerase basic 2"],
+       exclude_annotation_any: ["partial", "hypothetical"],
        pair_by: [organism, strain, taxid, species]}
   # lengths measured at NCBI by genus: PA 500-820 (Isavirus ~520, Thogoto/Sardino ~620,
   # influenza 700-740, Quaranja up to 820); PB2 650-830 (Isa ~720, flu 740-780, Quaranja ~800)
