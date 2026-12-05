@@ -5,7 +5,10 @@ than one, or — if no tool exists — can it recover known sites?*
 
 Short answer: **no competing tool exists**, so "faster" is off the table and "more accurate"
 is only available against generic (non-viral) allosteric predictors. The primary claim has
-to be **site recovery**, and we already have one worked example that holds up.
+to be **site recovery**, and **as of 2026-12-05 there is no validated site-recovery result.**
+The Caliciviridae worked example was withdrawn on 2026-12-04 (§B1), and the one held-out
+comparison run since — influenza against the 5′-vRNA hook site — is negative. This document
+is the plan for getting a real one, not a record of having one.
 
 ---
 
@@ -256,7 +259,8 @@ So the window is not the binding constraint; the sparseness of the consensus set
 is. The withdrawn result read a palm-edge coincidence as recovery of a thumb
 pocket. B1 therefore needs a family whose ground-truth site
 is genuinely in the palm, which is what priority 1 below already is. Until one
-of those runs, **allopalm has no validated site-recovery claim.**
+of those runs, **allopalm has no validated site-recovery claim** — and the one
+held-out test run since, influenza against `IAV_5Hook`, is negative (below).
 
 **Targets to run.** Ranked by strength of ground truth:
 
@@ -269,9 +273,62 @@ of those runs, **allopalm has no validated site-recovery claim.**
 | 5 | Coronaviridae | nsp12 NiRAN–palm interface, 3 residues | thin ground truth |
 | 0 | **Caliciviridae** | Site-B, but only 8 of 25 contacts are in the palm window | re-run: the published result was withdrawn 2026-12-04, and Site-B may simply be out of scope for a palm method |
 
-**Orthomyxoviridae is not a benchmark target** — the curated table has no residue-level
-allosteric site for influenza polymerase (the one influenza row is a PA-surface svRNA
-channel, medium confidence). The influenza run is a capability demonstration, not evidence.
+### B1 as it stands for Orthomyxoviridae — one held-out test, negative
+
+This section previously read *"Orthomyxoviridae is not a benchmark target"*. The
+premise was right and the conclusion was wrong, so both are kept here.
+
+The premise still holds: **our own curated table has no residue-level allosteric
+site for influenza polymerase.** `RdRp_allosteric_sites.csv` carries exactly one
+influenza row — a PA-surface svRNA channel, medium confidence, residues from
+paper text (Lys328, Lys539, Arg566), no PDB — and
+`RdRp_allosteric_site_residues.csv` has **zero** influenza rows out of 841.
+
+What does not follow is that influenza cannot be scored, because a residue-level
+site exists **outside** that table. An external RdRp allostery benchmark
+(2026-12, `~/.gemini/antigravity/scratch/viral_rdrp_allostery/`) defines
+`IAV_5Hook`: the 5′-vRNA promoter activation pocket on **PB1**, from `4WSB`
+chain B (bat influenza A H17N10, Pflug *et al.*, doi
+[10.1038/nature14009](https://doi.org/10.1038/nature14009)), 20 residues, 35.4 Å
+from the active site.
+
+**Its numbering frame is ours.** Verified, not assumed: residues 444–446 in that
+benchmark's own cleaned coordinates are SER-ASP-ASP, so its motif C sits exactly
+where `reference.anchor_resnum: 444` puts ours. Both are standard influenza PB1
+numbering, so the two can be compared with no conversion, despite 7QTL and 4WSB
+being different strains.
+
+Scored against the current run (126-residue pool spanning 163–566, 9 regions,
+28 residues):
+
+| | n | value |
+|---|---|---|
+| ground-truth residues | 20 | 30, 32, 33, 34, 37, 38, 188, 190, 200, 201, 203, 238, 354, 355, 356, 358, 365, 382, 385, 676 |
+| inside the pool's 163–566 span | 13 | 188, 190, 200, 201, 203, 238, 354, 355, 356, 358, 365, 382, 385 |
+| inside the pool itself (K) | 5 | 354, 355, 356, 382, 385 |
+| **hit by any of the 9 regions** | **0** | **P(X ≥ 0) = 1.0** |
+
+**Zero.** Not one of the 20 contacts is in a ranked region, and the three
+best-scoring regions (`C_481`, `C_443–446`, `C_491–494`) are nowhere near them.
+
+**How much this counts against the method.** Less than the bare number suggests,
+and this must be stated rather than used as an excuse. The 5′ hook is an
+**RNA-binding activation interface** — in `4WSB` the bound partner is chain V,
+a 16-mer vRNA promoter, not a small molecule — while allopalm selects for
+fpocket + P2Rank **druggable cavities**. Failing to rank an RNA-binding surface
+is close to in-scope behaviour. It is nevertheless the first held-out
+ground-truth comparison this project has run, the first that could not have been
+tuned on, and it is negative. Recorded as such.
+
+⚠ **Before importing anything else from that benchmark, audit it.** Its own
+Caliciviridae entry is labelled *"Site-B Thumb Pocket (PPNDS)"* on PDB `4LQ9`,
+but `4LQ9` contains `21D` (naphthalene-1,5-disulfonic acid) — that is **NAF2**,
+not PPNDS; PPNDS is `20V`, in `4LQ3`. Its two `21D` copies also sit in **two
+different pockets** (PDBe ARPEGGIO `bm1`: 29, 170, 415, 418–420, 434, 436–437,
+440, 506; `bm2`: 67, 171–172, 175, 181, 183) and its 20-residue target merges
+both, so a predictor scores a hit on either. That entry shares only 4 of 20
+residues with our own `4LQ3` contact set. `IAV_5Hook` was checked individually
+against the deposited structure and holds up; the rest of its roster has not been.
 
 ### B2 — Head-to-head against generic predictors
 
