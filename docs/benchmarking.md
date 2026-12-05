@@ -197,16 +197,26 @@ becomes 101 residues / 8:
 | 7 | A_391 | L | 45.4 |
 | 8 | A_165–183 | L K K K R L | 44.6 |
 
-Against the same ground truth (4LQ3 ligand `20V`, 25 Site-B contacts; 8 of them
-inside the new 101-residue pool, which spans 93–446):
+Against the same ground truth (4LQ3, ligand `20V` = PPNDS; 25 contacts, of which
+8 are in the new 101-residue pool and 22 within its 93–446 span):
 
 | comparison | K | n | hits | P(X ≥ k) |
 |---|---|---|---|---|
-| rank-1 region vs human noro 4LQ3 | 8 | 6 | 0 | 1 |
-| all 8 regions vs human noro 4LQ3 | 8 | 28 | 1 (res 166) | 0.93 |
+| rank-1 region vs human noro 4LQ3 | 8 | 6 | 0 | 1.00 |
+| all 8 regions vs human noro 4LQ3 | 8 | 28 | 1 (166) | 0.93 |
+| all 8 regions vs murine noro 4O4R | 10 | 28 | 3 (166, 341, 391) | 0.56 |
+| all 8 regions vs the union of both | 13 | 28 | 3 | 0.76 |
 
 **There is no site-recovery signal against Site-B.** Recall of the drawable set
 falls from 3/7 to 1/8. This is the primary claim, and it is gone.
+
+The curated table holds a **second** norovirus entry that the withdrawn analysis
+never used — murine norovirus `4O4R` (70 rows, chains A/B/C, same ligand `20V`,
+Q80J95, PMID 24657439; 20 distinct residues, 10 of them in the 101-residue
+pool). It does not rescue the claim: P = 0.56, and of its three hits `341` is
+the catalytic tyrosine of Y-GDD, which the positive control below already
+counts, so it is not independent evidence. Scoring against both entries at once
+is worse still (P = 0.76).
 
 Two things make this a corrected method rather than a broken one, and both are
 independent of the numbering the bug corrupted:
@@ -225,14 +235,26 @@ independent of the numbering the bug corrupted:
 
 2. **The catalytic motif, as a positive control.** A palm-domain method that
    cannot find the catalytic aspartate triad is not working. The affine version
-   never reported it in either family. After the fix it is Caliciviridae rank 3
-   (`A_341–344`, Y-**GDD**) and Orthomyxoviridae rank 2 (`C_443–446`, S-**SDD**,
-   up from rank 3 at a much narrower score spread).
+   never reported it for Caliciviridae at all, and buried it for influenza at
+   rank 7 of 7 (score 34.6). After the fix it is Caliciviridae **rank 3 of 8**
+   (`A_341–344`, Y-**GDD**, score 62.1) and Orthomyxoviridae **rank 2 of 9**
+   (`C_443–446`, S-**SDD**, score 47.6), over a wider score spread in both.
 
-**What this means for B1.** Only 8 of the 25 Site-B contacts are inside
-allopalm's scorable window at all: Site-B is largely a *thumb* site and this is
-a palm-domain method. The withdrawn result read a palm-edge coincidence as
-recovery of a thumb pocket. B1 therefore needs a family whose ground-truth site
+   The influenza comparison is against the run `ab6f447` actually displaced —
+   consensus 198 / conserved 316 / 7 regions, 2026-12-04 17:32 — not against the
+   earlier contaminated 198 / 314 / 8 run in which SDD sat at rank 3. Those are
+   different runs. `analysis/before_projection_fix/` holds a different family on
+   each machine: the influenza state above on the GPU host, the Caliciviridae
+   one (350 / 274 / 3) in the local checkout.
+
+**What this means for B1.** Site-B is largely a *thumb* site and this is a
+palm-domain method, and the loss happens in two distinct stages that must not be
+collapsed into one. Of the 25 contacts, **22 fall inside the pool's span**
+(93–446) but only **8 are in the pool itself** — the other 14 (323–326, 352–354,
+357, 406, 411, 414, 419, 439, 443) are residues no consensus pocket ever covered.
+So the window is not the binding constraint; the sparseness of the consensus set
+is. The withdrawn result read a palm-edge coincidence as recovery of a thumb
+pocket. B1 therefore needs a family whose ground-truth site
 is genuinely in the palm, which is what priority 1 below already is. Until one
 of those runs, **allopalm has no validated site-recovery claim.**
 
