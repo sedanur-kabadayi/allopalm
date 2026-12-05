@@ -21,3 +21,6 @@ venv/
 # research output, kept out of the public repo
 /analysis/
 /REVIEW_FOR_GEMINI.md
+
+# research planning, not for the public repo
+/docs/benchmarking.md
